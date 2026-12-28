@@ -22,6 +22,7 @@ import { createChatRouter } from './routes/chat.routes.js';
 import { createConversationsRouter, createMessagesRouter } from './routes/conversations.routes.js';
 import { createDocumentsRouter } from './routes/documents.routes.js';
 import { createHealthRouter, type HealthDependencies } from './routes/health.js';
+import { createImagesRouter } from './routes/images.routes.js';
 import { createOrganizationsRouter } from './routes/organizations.routes.js';
 import { createPluginsRouter } from './routes/plugins.routes.js';
 import { createRagRouter } from './routes/rag.routes.js';
@@ -196,6 +197,10 @@ export function createApp({
     app.use(
       '/api/v1/chat',
       createChatRouter(prisma, logger, authenticate, requireOrganizationMembership, requirePermission),
+    );
+    app.use(
+      '/api/v1/images',
+      createImagesRouter(auditService, logger, authenticate, requireOrganizationMembership, requirePermission),
     );
     app.use(
       '/api/v1/workflows',

@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Image as ImageIcon,
   ImagePlus,
   ListTodo,
   Loader2,
@@ -13,11 +14,19 @@ import {
   UserRound,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { GeneratedImageCard } from '@/components/GeneratedImageCard';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { useUiStore } from '@/contexts/uiStore';
 import { listChatProviders, streamChatMessage } from '@/services/chatService';
 import { listDocuments, uploadDocument } from '@/services/documentService';
-import type { MessageCitationItem } from '@/types/chat';
+import {
+  detectImagePrompt,
+  generateImage,
+  listImageProviders,
+  type ImageAspectRatio,
+  type ImageProviderId,
+} from '@/services/imageService';
+import type { GeneratedImagePayload, MessageCitationItem } from '@/types/chat';
 
 interface HomeTurn {
   id: string;
@@ -26,6 +35,7 @@ interface HomeTurn {
   citations?: MessageCitationItem[];
   provider?: string;
   model?: string;
+  generatedImage?: GeneratedImagePayload;
 }
 
 const TEMPLATE_CHATS = [
@@ -51,6 +61,9 @@ export function DashboardPage() {
 
   const [prompt, setPrompt] = useState('');
   const [useKnowledge, setUseKnowledge] = useState(true);
+  const [imageMode, setImageMode] = useState(false);
+  const [imageRatio, setImageRatio] = useState<ImageAspectRatio>('1:1');
+  const [selectedImageProvider, setSelectedImageProvider] = useState<ImageProviderId>('auto');
   const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'openai'>('auto');
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [turns, setTurns] = useState<HomeTurn[]>([]);
@@ -66,6 +79,11 @@ export function DashboardPage() {
     queryFn: listChatProviders,
     staleTime: 60_000,
   });
+  const imageProvidersQuery = useQuery({
+    queryKey: ['image-providers'],
+    queryFn: listImageProviders,
+    staleTime: 60_000,
+  });
 
   function startNewChat() {
     setActiveConvId(null);
@@ -73,9 +91,61 @@ export function DashboardPage() {
     setPrompt('');
   }
 
+  async function runImageGen(displayText: string, imgPrompt: string) {
+    setPrompt('');
+    setStreaming(true);
+    setAgentActivity({ searching: 'done', retrieving: 'idle', generating: 'active' });
+
+    const userTurnId = `u-${Date.now()}`;
+    const assistantTurnId = `a-${Date.now()}`;
+    setTurns((prev) => [
+      ...prev,
+      { id: userTurnId, role: 'USER', content: displayText },
+      { id: assistantTurnId, role: 'ASSISTANT', content: `Generating image for: "${imgPrompt}"…` },
+    ]);
+
+    try {
+      const result = await generateImage({
+        prompt: imgPrompt,
+        aspectRatio: imageRatio,
+        provider: selectedImageProvider,
+      });
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === assistantTurnId
+            ? {
+                ...t,
+                content: '',
+                provider: result.provider,
+                model: result.model,
+                generatedImage: result,
+              }
+            : t,
+        ),
+      );
+      setAgentActivity({ searching: 'done', retrieving: 'done', generating: 'done' });
+    } catch (err: unknown) {
+      const axErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const msg = axErr.response?.data?.error?.message || axErr.message || 'Image generation failed.';
+      setTurns((prev) =>
+        prev.map((t) => (t.id === assistantTurnId ? { ...t, content: `⚠️ ${msg}` } : t)),
+      );
+      setAgentActivity({ searching: 'idle', retrieving: 'idle', generating: 'idle' });
+    } finally {
+      setStreaming(false);
+    }
+  }
+
   async function runQuickAsk(text: string) {
     const q = text.trim();
     if (!q || streaming) return;
+
+    const autoImagePrompt = imageMode ? q : detectImagePrompt(q);
+    if (autoImagePrompt) {
+      await runImageGen(q, autoImagePrompt);
+      return;
+    }
+
     setPrompt('');
     setStreaming(true);
     setAgentActivity({ searching: 'active', retrieving: 'idle', generating: 'idle' });
@@ -242,7 +312,11 @@ export function DashboardPage() {
                       )}
                     </span>
                   </div>
-                  <MarkdownRenderer content={turn.content || 'Thinking…'} />
+                  {turn.generatedImage ? (
+                    <GeneratedImageCard image={turn.generatedImage} />
+                  ) : (
+                    <MarkdownRenderer content={turn.content || 'Thinking…'} />
+                  )}
                   {turn.citations && turn.citations.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-3 border-t border-stone-100">
                       {turn.citations.map((c) => (
@@ -278,7 +352,13 @@ export function DashboardPage() {
                   void runQuickAsk(prompt);
                 }
               }}
-              placeholder={turns.length > 0 ? 'Ask a follow-up question...' : 'Ask anything RockAI...'}
+              placeholder={
+                imageMode
+                  ? 'Describe the image you want to generate (e.g. a glowing orange glass workspace at sunset)...'
+                  : turns.length > 0
+                    ? 'Ask a follow-up question or say "generate an image of..."'
+                    : 'Ask anything RockAI — or type "image banao ..." to generate art!'
+              }
               className="w-full resize-none bg-transparent text-sm text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
             />
           </div>
@@ -316,6 +396,17 @@ export function DashboardPage() {
               </button>
               <button
                 type="button"
+                onClick={() => setImageMode((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                  imageMode
+                    ? 'border-[#c96d1b] bg-[#c96d1b] text-white'
+                    : 'border-[#eceae6] bg-[#fafaf9] text-zinc-700 hover:bg-stone-100'
+                }`}
+              >
+                <ImageIcon className="h-3.5 w-3.5" /> {imageMode ? 'Image Mode On' : 'Generate Image'}
+              </button>
+              <button
+                type="button"
                 onClick={() => setUseKnowledge((v) => !v)}
                 className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                   useKnowledge
@@ -327,28 +418,61 @@ export function DashboardPage() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
-              <select
-                value={selectedProvider}
-                onChange={(e) =>
-                  setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openai')
-                }
-                aria-label="Select AI model provider"
-                className="rounded-lg border border-[#eceae6] bg-[#fafaf9] px-2.5 py-1.5 text-xs font-medium text-zinc-700 focus:border-amber-400 focus:outline-none"
-              >
-                <option value="auto">Auto (Fallback)</option>
-                {(providersQuery.data && providersQuery.data.length > 0
-                  ? providersQuery.data
-                  : [
-                      { id: 'groq', label: 'Groq • GPT-OSS 120B', model: 'openai/gpt-oss-120b', available: true },
-                      { id: 'gemini', label: 'Gemini 3.5 Flash Lite', model: 'gemini-3.5-flash-lite', available: true },
-                    ]
-                ).map((p) => (
-                  <option key={p.id} value={p.id} disabled={!p.available}>
-                    {p.label}{!p.available ? ' (no key)' : ''}
-                  </option>
-                ))}
-              </select>
+            <div className="flex flex-wrap items-center gap-2">
+              {imageMode ? (
+                <>
+                  <select
+                    value={imageRatio}
+                    onChange={(e) => setImageRatio(e.target.value as ImageAspectRatio)}
+                    aria-label="Select image aspect ratio"
+                    className="rounded-lg border border-[#eceae6] bg-[#fafaf9] px-2 py-1.5 text-xs font-medium text-zinc-700 focus:border-amber-400 focus:outline-none"
+                  >
+                    <option value="1:1">1:1 Square</option>
+                    <option value="16:9">16:9 Wide</option>
+                    <option value="9:16">9:16 Story</option>
+                    <option value="4:3">4:3 Photo</option>
+                    <option value="3:4">3:4 Portrait</option>
+                  </select>
+                  <select
+                    value={selectedImageProvider}
+                    onChange={(e) => setSelectedImageProvider(e.target.value as ImageProviderId)}
+                    aria-label="Select image provider"
+                    className="rounded-lg border border-[#eceae6] bg-[#fafaf9] px-2.5 py-1.5 text-xs font-medium text-zinc-700 focus:border-amber-400 focus:outline-none"
+                  >
+                    <option value="auto">Auto (Best Free/Key)</option>
+                    {(imageProvidersQuery.data && imageProvidersQuery.data.length > 0
+                      ? imageProvidersQuery.data
+                      : [{ id: 'pollinations', label: 'Pollinations (Free)', model: 'flux / turbo', available: true }]
+                    ).map((p) => (
+                      <option key={p.id} value={p.id} disabled={!p.available}>
+                        {p.label}{!p.available ? ' (no key)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : (
+                <select
+                  value={selectedProvider}
+                  onChange={(e) =>
+                    setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openai')
+                  }
+                  aria-label="Select AI model provider"
+                  className="rounded-lg border border-[#eceae6] bg-[#fafaf9] px-2.5 py-1.5 text-xs font-medium text-zinc-700 focus:border-amber-400 focus:outline-none"
+                >
+                  <option value="auto">Auto (Fallback)</option>
+                  {(providersQuery.data && providersQuery.data.length > 0
+                    ? providersQuery.data
+                    : [
+                        { id: 'groq', label: 'Groq • GPT-OSS 120B', model: 'openai/gpt-oss-120b', available: true },
+                        { id: 'gemini', label: 'Gemini 3.5 Flash Lite', model: 'gemini-3.5-flash-lite', available: true },
+                      ]
+                  ).map((p) => (
+                    <option key={p.id} value={p.id} disabled={!p.available}>
+                      {p.label}{!p.available ? ' (no key)' : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <button
                 type="submit"

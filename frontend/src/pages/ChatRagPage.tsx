@@ -6,6 +6,7 @@ import {
   Copy,
   Edit2,
   FileText,
+  Image as ImageIcon,
   MessageSquarePlus,
   RotateCcw,
   Send,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { DocumentUploadDropzone } from '@/components/DocumentUploadDropzone';
+import { GeneratedImageCard } from '@/components/GeneratedImageCard';
 import { apiClient } from '@/services/apiClient';
 import {
   deleteConversation,
@@ -26,6 +28,13 @@ import {
   streamChatMessage,
   submitMessageFeedback,
 } from '@/services/chatService';
+import {
+  detectImagePrompt,
+  generateImage,
+  listImageProviders,
+  type ImageAspectRatio,
+  type ImageProviderId,
+} from '@/services/imageService';
 import type { ChatMessageItem, MessageCitationItem } from '@/types/chat';
 
 export function ChatRagPage() {
@@ -38,6 +47,9 @@ export function ChatRagPage() {
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'hybrid' | 'semantic' | 'keyword'>('hybrid');
   const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'openai'>('auto');
+  const [imageMode, setImageMode] = useState(false);
+  const [imageRatio, setImageRatio] = useState<ImageAspectRatio>('1:1');
+  const [selectedImageProvider, setSelectedImageProvider] = useState<ImageProviderId>('auto');
   const [allowGeneral, setAllowGeneral] = useState(true);
 
   const [streaming, setStreaming] = useState(false);
@@ -57,6 +69,11 @@ export function ChatRagPage() {
     queryFn: listChatProviders,
     staleTime: 60_000,
   });
+  const imageProvidersQuery = useQuery({
+    queryKey: ['image-providers'],
+    queryFn: listImageProviders,
+    staleTime: 60_000,
+  });
 
   useEffect(() => {
     if (!activeConvId) {
@@ -73,9 +90,78 @@ export function ChatRagPage() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, statusNote]);
 
+  async function sendImagePrompt(displayText: string, imgPrompt: string) {
+    setError('');
+    setInput('');
+    setStreaming(true);
+    setStatusNote(`Generating image for "${imgPrompt}"…`);
+
+    const tempUserId = `user-${Date.now()}`;
+    const tempAssistantId = `asst-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: tempUserId,
+        conversationId: activeConvId ?? '',
+        role: 'USER',
+        content: displayText,
+        status: 'COMPLETED',
+        citations: [],
+      },
+      {
+        id: tempAssistantId,
+        conversationId: activeConvId ?? '',
+        role: 'ASSISTANT',
+        content: '',
+        status: 'STREAMING',
+        citations: [],
+      },
+    ]);
+
+    try {
+      const result = await generateImage({
+        prompt: imgPrompt,
+        aspectRatio: imageRatio,
+        provider: selectedImageProvider,
+      });
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === tempAssistantId
+            ? {
+                ...m,
+                status: 'COMPLETED',
+                content: '',
+                modelProvider: result.provider,
+                modelName: result.model,
+                latencyMs: result.latencyMs,
+                generatedImage: result,
+              }
+            : m,
+        ),
+      );
+      setStatusNote('');
+    } catch (err: unknown) {
+      const axErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const msg = axErr.response?.data?.error?.message || axErr.message || 'Image generation failed.';
+      setError(msg);
+      setStatusNote('');
+      setMessages((prev) =>
+        prev.map((m) => (m.id === tempAssistantId ? { ...m, status: 'FAILED', content: `⚠️ ${msg}` } : m)),
+      );
+    } finally {
+      setStreaming(false);
+    }
+  }
+
   async function sendPrompt(question: string) {
     const trimmed = question.trim();
     if (!trimmed || streaming) return;
+
+    const imgPrompt = imageMode ? trimmed : detectImagePrompt(trimmed);
+    if (imgPrompt) {
+      await sendImagePrompt(trimmed, imgPrompt);
+      return;
+    }
 
     setError('');
     setInput('');
@@ -364,7 +450,11 @@ export function ChatRagPage() {
                 }`}
               >
                 {msg.role === 'ASSISTANT' ? (
-                  <MarkdownRenderer content={msg.content || (msg.status === 'STREAMING' ? '…' : '')} />
+                  msg.generatedImage ? (
+                    <GeneratedImageCard image={msg.generatedImage} dark />
+                  ) : (
+                    <MarkdownRenderer content={msg.content || (msg.status === 'STREAMING' ? '…' : '')} />
+                  )
                 ) : (
                   <p className="whitespace-pre-wrap">{msg.content}</p>
                 )}
@@ -431,31 +521,80 @@ export function ChatRagPage() {
         <div className="border-t border-slate-800 p-3 space-y-2 bg-slate-900/70">
           <DocumentUploadDropzone compact onUploaded={() => setError('')} />
           <form onSubmit={handleSubmit} className="flex flex-wrap gap-2 items-center">
-            <select
-              value={selectedProvider}
-              onChange={(e) =>
-                setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openai')
-              }
-              aria-label="Select AI model provider"
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2.5 text-xs font-medium text-white focus:border-brand-500 focus:outline-none"
+            <button
+              type="button"
+              onClick={() => setImageMode((v) => !v)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-xs font-medium transition ${
+                imageMode
+                  ? 'border-amber-500 bg-amber-600 text-white'
+                  : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
+              }`}
+              title="Toggle Image Generation Mode"
             >
-              <option value="auto">Auto (Fallback)</option>
-              {(providersQuery.data && providersQuery.data.length > 0
-                ? providersQuery.data
-                : [
-                    { id: 'groq', label: 'Groq • GPT-OSS 120B', model: 'openai/gpt-oss-120b', available: true },
-                    { id: 'gemini', label: 'Gemini 3.5 Flash Lite', model: 'gemini-3.5-flash-lite', available: true },
-                  ]
-              ).map((p) => (
-                <option key={p.id} value={p.id} disabled={!p.available}>
-                  {p.label}{!p.available ? ' (no key)' : ''}
-                </option>
-              ))}
-            </select>
+              <ImageIcon className="h-3.5 w-3.5" /> {imageMode ? 'Image On' : 'Image'}
+            </button>
+            {imageMode ? (
+              <>
+                <select
+                  value={imageRatio}
+                  onChange={(e) => setImageRatio(e.target.value as ImageAspectRatio)}
+                  aria-label="Select image aspect ratio"
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-2.5 text-xs font-medium text-white focus:border-brand-500 focus:outline-none"
+                >
+                  <option value="1:1">1:1</option>
+                  <option value="16:9">16:9</option>
+                  <option value="9:16">9:16</option>
+                  <option value="4:3">4:3</option>
+                  <option value="3:4">3:4</option>
+                </select>
+                <select
+                  value={selectedImageProvider}
+                  onChange={(e) => setSelectedImageProvider(e.target.value as ImageProviderId)}
+                  aria-label="Select image provider"
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2.5 text-xs font-medium text-white focus:border-brand-500 focus:outline-none"
+                >
+                  <option value="auto">Auto (Free/Key)</option>
+                  {(imageProvidersQuery.data && imageProvidersQuery.data.length > 0
+                    ? imageProvidersQuery.data
+                    : [{ id: 'pollinations', label: 'Pollinations (Free)', model: 'flux / turbo', available: true }]
+                  ).map((p) => (
+                    <option key={p.id} value={p.id} disabled={!p.available}>
+                      {p.label}{!p.available ? ' (no key)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </>
+            ) : (
+              <select
+                value={selectedProvider}
+                onChange={(e) =>
+                  setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openai')
+                }
+                aria-label="Select AI model provider"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2.5 text-xs font-medium text-white focus:border-brand-500 focus:outline-none"
+              >
+                <option value="auto">Auto (Fallback)</option>
+                {(providersQuery.data && providersQuery.data.length > 0
+                  ? providersQuery.data
+                  : [
+                      { id: 'groq', label: 'Groq • GPT-OSS 120B', model: 'openai/gpt-oss-120b', available: true },
+                      { id: 'gemini', label: 'Gemini 3.5 Flash Lite', model: 'gemini-3.5-flash-lite', available: true },
+                    ]
+                ).map((p) => (
+                  <option key={p.id} value={p.id} disabled={!p.available}>
+                    {p.label}{!p.available ? ' (no key)' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask a question or follow-up…"
+              placeholder={
+                imageMode
+                  ? 'Describe the image to generate…'
+                  : 'Ask a question, follow-up, or "image banao …"'
+              }
               className="flex-1 min-w-[200px] rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-brand-500 focus:outline-none"
             />
             {streaming ? (

@@ -22,6 +22,17 @@ export interface MessageCitationItem {
   relevanceScore: number;
 }
 
+export interface GeneratedImagePayload {
+  imageDataUrl: string;
+  mimeType: string;
+  provider: string;
+  model: string;
+  prompt: string;
+  width: number;
+  height: number;
+  latencyMs: number;
+}
+
 export interface ChatMessageItem {
   id: string;
   conversationId: string;
@@ -38,4 +49,5 @@ export interface ChatMessageItem {
   evidenceStatus?: string | null;
   feedbackScore?: number | null;
   citations: MessageCitationItem[];
+  generatedImage?: GeneratedImagePayload;
 }

@@ -8,6 +8,7 @@ from app.api.agents import router as agents_router
 from app.api.chat import router as chat_router
 from app.api.documents import router as documents_router
 from app.api.health import router as health_router
+from app.api.images import router as images_router
 from app.api.rag import router as rag_router
 from app.config.settings import get_settings
 from app.core.database import dispose_engine
@@ -52,6 +53,7 @@ def create_app() -> FastAPI:
     app.include_router(agents_router)
     app.include_router(rag_router)
     app.include_router(chat_router)
+    app.include_router(images_router)
     return app
 
 

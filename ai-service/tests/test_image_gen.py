@@ -1,0 +1,195 @@
+"""Unit tests for multi-provider image generation service and FastAPI route."""
+
+from __future__ import annotations
+
+import base64
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from app.services.image_gen import (
+    ImageGenerationError,
+    _build_provider_order,
+    _detect_image_mime,
+    generate_image,
+    list_image_providers,
+)
+
+# Minimal valid PNG header + bytes
+FAKE_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+FAKE_JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+
+
+def test_detect_image_mime_validates_magic_bytes():
+    assert _detect_image_mime(FAKE_PNG, "image/png") == "image/png"
+    assert _detect_image_mime(FAKE_JPEG, "image/jpeg") == "image/jpeg"
+    assert _detect_image_mime(b'{"error":"rate limit"}', "application/json") is None
+    assert _detect_image_mime(b"<html>bad</html>", "image/png") is None
+    assert _detect_image_mime(b"tiny", "image/png") is None
+
+
+def test_list_image_providers_never_leaks_keys(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini-value")
+    monkeypatch.setenv("HF_TOKEN", "secret-hf-value")
+    from app.config.settings import get_settings
+
+    get_settings.cache_clear()
+    providers = list_image_providers()
+    serialized = str(providers)
+    assert "secret-gemini-value" not in serialized
+    assert "secret-hf-value" not in serialized
+    ids = {p["id"] for p in providers}
+    assert {"pollinations", "huggingface", "openai", "gemini"} == ids
+    get_settings.cache_clear()
+
+
+def test_provider_order_respects_configured_keys():
+    s = MagicMock()
+    s.image_provider = "auto"
+    s.hf_token = ""
+    s.openai_api_key = "sk-test"
+    s.gemini_api_key = "gm-test"
+    assert _build_provider_order(None, s) == ["openai", "gemini", "pollinations"]
+    assert _build_provider_order("gemini", s) == ["gemini"]
+    s.hf_token = "hf-test"
+    assert _build_provider_order("auto", s) == ["huggingface", "openai", "gemini", "pollinations"]
+
+
+@pytest.mark.asyncio
+async def test_generate_image_falls_back_to_pollinations_on_gemini_429():
+    fake_settings = MagicMock()
+    fake_settings.image_provider = "auto"
+    fake_settings.image_model = ""
+    fake_settings.hf_token = ""
+    fake_settings.openai_api_key = ""
+    fake_settings.gemini_api_key = "gm-test"
+    fake_settings.pollinations_api_key = ""
+
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.content = FAKE_JPEG
+    fake_resp.headers = {"content-type": "image/jpeg"}
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = fake_resp
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    with (
+        patch("app.services.image_gen.get_settings", return_value=fake_settings),
+        patch(
+            "app.services.image_gen._generate_gemini",
+            side_effect=ImageGenerationError("gemini", "quota exhausted"),
+        ),
+        patch("app.services.image_gen.httpx.AsyncClient", return_value=mock_client),
+    ):
+        img = await generate_image("a warm glass office", aspect_ratio="16:9")
+
+    assert img.provider == "pollinations"
+    assert img.mime_type == "image/jpeg"
+    assert img.width == 1024 and img.height == 576
+    assert img.image_data_url.startswith("data:image/jpeg;base64,")
+    decoded = base64.b64decode(img.image_data_url.split(",", 1)[1])
+    assert decoded == FAKE_JPEG
+
+
+@pytest.mark.asyncio
+async def test_generate_image_empty_prompt_rejected():
+    with pytest.raises(ImageGenerationError) as exc:
+        await generate_image("   ")
+    assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_generate_image_reports_per_provider_errors_when_all_fail():
+    fake_settings = MagicMock()
+    fake_settings.image_provider = "auto"
+    fake_settings.image_model = ""
+    fake_settings.hf_token = ""
+    fake_settings.openai_api_key = ""
+    fake_settings.gemini_api_key = "gm-test"
+    fake_settings.pollinations_api_key = ""
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = httpx.ConnectError("offline")
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    with (
+        patch("app.services.image_gen.get_settings", return_value=fake_settings),
+        patch(
+            "app.services.image_gen._generate_gemini",
+            side_effect=ImageGenerationError("gemini", "billing required"),
+        ),
+        patch("app.services.image_gen.httpx.AsyncClient", return_value=mock_client),
+    ):
+        with pytest.raises(ImageGenerationError) as exc:
+            await generate_image("a sunset mountain")
+
+    assert "gemini: billing required" in exc.value.message
+    assert "pollinations:" in exc.value.message
+
+
+@pytest.mark.asyncio
+async def test_pollinations_sanitizes_binary_error_and_skips_keyed_host_without_key():
+    fake_settings = MagicMock()
+    fake_settings.image_provider = "pollinations"
+    fake_settings.image_model = ""
+    fake_settings.hf_token = ""
+    fake_settings.openai_api_key = ""
+    fake_settings.gemini_api_key = ""
+    fake_settings.pollinations_api_key = ""
+
+    fake_resp = MagicMock()
+    fake_resp.status_code = 503
+    fake_resp.content = FAKE_JPEG
+    fake_resp.text = "JFIF_GARBAGE"
+    fake_resp.headers = {"content-type": "image/jpeg"}
+
+    mock_client = AsyncMock()
+    mock_client.get.return_value = fake_resp
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    with (
+        patch("app.services.image_gen.get_settings", return_value=fake_settings),
+        patch("app.services.image_gen.httpx.AsyncClient", return_value=mock_client),
+    ):
+        with pytest.raises(ImageGenerationError) as exc:
+            await generate_image("a cat")
+
+    assert mock_client.get.call_count == 1
+    called_url = mock_client.get.call_args[0][0]
+    assert called_url.startswith("https://image.pollinations.ai/prompt/")
+    assert "JFIF_GARBAGE" not in exc.value.message
+    assert "temporary upstream error" in exc.value.message
+
+
+def test_images_api_requires_internal_secret_when_configured(monkeypatch):
+    monkeypatch.setenv("INTERNAL_SERVICE_SECRET", "top-secret-internal-token")
+    from app.config.settings import get_settings
+
+    get_settings.cache_clear()
+    app = create_app()
+    client = TestClient(app)
+
+    r1 = client.get("/internal/v1/images/providers")
+    assert r1.status_code == 403
+
+    r2 = client.get(
+        "/internal/v1/images/providers",
+        headers={"X-Internal-Secret": "top-secret-internal-token"},
+    )
+    assert r2.status_code == 200
+    assert len(r2.json()["data"]) == 4
+
+    r3 = client.post(
+        "/internal/v1/images/generate",
+        headers={"X-Internal-Secret": "top-secret-internal-token"},
+        json={"prompt": ""},
+    )
+    assert r3.status_code == 422
+    get_settings.cache_clear()

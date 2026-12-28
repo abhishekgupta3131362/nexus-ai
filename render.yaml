@@ -53,6 +53,14 @@ services:
         sync: false
       - key: OPENAI_API_KEY
         sync: false
+      - key: IMAGE_PROVIDER
+        value: auto
+      - key: IMAGE_MODEL
+        sync: false
+      - key: HF_TOKEN
+        sync: false
+      - key: POLLINATIONS_API_KEY
+        sync: false
       - key: INTERNAL_SERVICE_SECRET
         sync: false
       - key: AI_CORS_ORIGINS
