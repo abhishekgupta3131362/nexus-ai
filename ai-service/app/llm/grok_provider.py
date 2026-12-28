@@ -15,8 +15,8 @@ from app.llm.base import (
     TokenUsage,
 )
 
-DEFAULT_GROK_BASE_URL = "https://api.x.ai/v1"
-DEFAULT_GROK_MODEL = "grok-3-mini"
+DEFAULT_GROK_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_GROK_MODEL = "openai/gpt-oss-120b"
 
 
 class GrokProvider(LLMProvider):

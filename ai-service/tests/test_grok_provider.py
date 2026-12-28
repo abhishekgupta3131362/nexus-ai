@@ -19,6 +19,7 @@ def _base_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("XAI_API_KEY", "")
     monkeypatch.setenv("GROK_API_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEY", "")
     monkeypatch.setenv("LLM_PROVIDER", "auto")
     monkeypatch.setenv("LLM_MODEL", "")
     factory._PROVIDER_CACHE.clear()
@@ -34,7 +35,7 @@ def test_grok_provider_selected_with_xai_or_grok_key(monkeypatch: pytest.MonkeyP
     provider = factory.get_llm_provider()
     assert isinstance(provider, GrokProvider)
     assert provider.provider_name == "grok"
-    assert factory.route_model_for_task(provider, "chat") == "grok-3-mini"
+    assert factory.route_model_for_task(provider, "chat") == "openai/gpt-oss-120b"
 
 
 def test_grok_provider_auto_fallback(monkeypatch: pytest.MonkeyPatch):

@@ -16,7 +16,13 @@ _PROVIDER_CACHE: Dict[str, LLMProvider] = {}
 
 
 def _resolve_grok_key(settings) -> str:
-    return (settings.xai_api_key or settings.grok_api_key or "").strip()
+    return (settings.groq_api_key or settings.grok_api_key or settings.xai_api_key or "").strip()
+
+
+def _resolve_grok_base_url(settings) -> str:
+    if settings.xai_api_key and not (settings.groq_api_key or settings.grok_api_key):
+        return "https://api.x.ai/v1"
+    return settings.grok_base_url
 
 
 def get_llm_provider(preferred: Optional[str] = None) -> LLMProvider:
@@ -29,11 +35,11 @@ def get_llm_provider(preferred: Optional[str] = None) -> LLMProvider:
 
     grok_key = _resolve_grok_key(settings)
 
-    if choice in ("grok", "xai"):
+    if choice in ("grok", "groq", "xai"):
         provider: LLMProvider = GrokProvider(
             api_key=grok_key,
             default_model=settings.llm_model or settings.grok_model or DEFAULT_GROK_MODEL,
-            base_url=settings.grok_base_url,
+            base_url=_resolve_grok_base_url(settings),
         )
     elif choice == "openai":
         provider = OpenAIProvider(
@@ -54,7 +60,7 @@ def get_llm_provider(preferred: Optional[str] = None) -> LLMProvider:
         provider = GrokProvider(
             api_key=grok_key,
             default_model=settings.llm_model or settings.grok_model or DEFAULT_GROK_MODEL,
-            base_url=settings.grok_base_url,
+            base_url=_resolve_grok_base_url(settings),
         )
     elif settings.openai_api_key:
         provider = OpenAIProvider(
