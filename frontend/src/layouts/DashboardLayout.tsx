@@ -1,21 +1,27 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
+  Bell,
   Bot,
+  ChevronDown,
   ChevronRight,
+  Crown,
   FolderOpen,
   History,
   Home,
+  LayoutGrid,
+  Link2,
   LogOut,
-  Maximize2,
+  Mail,
   Menu,
-  Moon,
+  Plus,
   Puzzle,
-  Rocket,
+  RefreshCw,
   Search,
   Settings,
+  Share2,
+  SlidersHorizontal,
   Sparkles,
-  SquarePen,
   Sun,
   Wrench,
   X,
@@ -25,22 +31,23 @@ import { useUiStore } from '@/contexts/uiStore';
 import { useSystemHealth } from '@/hooks/useSystemHealth';
 import { logoutUser } from '@/services/authService';
 
-const NAV_ITEMS = [
-  { to: '/', label: 'Home', icon: Home, end: true },
-  { to: '/knowledge', label: 'Knowledge Base', icon: FolderOpen, end: false },
-  { to: '/agents', label: 'Agents', icon: Bot, end: false },
-  { to: '/plugins', label: 'Plugins', icon: Puzzle, end: false },
-  { to: '/workflows', label: 'Tools', icon: Wrench, end: false },
-  { to: '/chat', label: 'History', icon: History, end: false },
-  { to: '/settings', label: 'Settings', icon: Settings, end: false },
+const WORKSPACE_LINKS = [
+  { to: '/knowledge', label: 'Knowledge Base', icon: FolderOpen },
+  { to: '/agents', label: 'AI Agents', icon: Bot },
+  { to: '/plugins', label: 'Plugins', icon: Puzzle },
+  { to: '/workflows', label: 'Workflows', icon: Wrench },
+  { to: '/chat', label: 'Chat History', icon: History },
 ];
 
 export function DashboardLayout() {
   const navigate = useNavigate();
-  const { sidebarOpen, toggleSidebar, setSidebarOpen, darkMode, toggleDarkMode } = useUiStore();
+  const { sidebarOpen, toggleSidebar, setSidebarOpen } = useUiStore();
   const { user, organizations, activeOrgId, setActiveOrgId, clearSession } = useAuthStore();
   const { data: health } = useSystemHealth();
-  const [chatSearch, setChatSearch] = useState('');
+  const [sidebarSearch, setSidebarSearch] = useState('');
+  const [workspaceOpen, setWorkspaceOpen] = useState(true);
+  const [generalOpen, setGeneralOpen] = useState(true);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -62,12 +69,10 @@ export function DashboardLayout() {
     }
   }
 
-  function handleFullscreen() {
-    if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen?.();
-    } else {
-      void document.exitFullscreen?.();
-    }
+  function handleShare() {
+    void navigator.clipboard?.writeText(window.location.href);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 1600);
   }
 
   const initials = (user?.name || 'AG')
@@ -77,207 +82,352 @@ export function DashboardLayout() {
     .slice(0, 2);
 
   const isOnline = health?.dependencies.database.status === 'up';
+  const filteredWorkspace = WORKSPACE_LINKS.filter((item) =>
+    item.label.toLowerCase().includes(sidebarSearch.trim().toLowerCase()),
+  );
 
   return (
-    <div className={`min-h-screen flex cosmic-bg ${darkMode ? 'text-slate-100' : 'light-mode text-slate-900'}`}>
+    <div className="min-h-screen flex omni-bg text-zinc-900">
+      {/* Mobile backdrop */}
       {sidebarOpen && (
         <button
           type="button"
           aria-label="Close navigation"
-          className="fixed inset-0 z-20 bg-slate-950/75 lg:hidden"
+          className="fixed inset-0 z-20 bg-zinc-900/40 backdrop-blur-[1px] lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
-      {/* Left Sidebar */}
+      {/* Far-left Slim Icon Rail (desktop) */}
+      <aside className="hidden lg:flex w-14 shrink-0 flex-col items-center justify-between border-r border-[#eceae6] bg-white py-3.5">
+        <div className="flex flex-col items-center gap-4">
+          {/* Logo Slot (easily swappable when user shares new logo) */}
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="h-9 w-9 overflow-hidden rounded-xl border border-amber-200 shadow-sm bg-amber-50 hover:scale-105 transition"
+            title="Abhi AI"
+          >
+            <img
+              src="/abhi-logo.jpg?v=2"
+              alt="Abhi AI"
+              className="h-full w-full object-cover object-top"
+            />
+          </button>
+
+          <div className="flex flex-col items-center gap-2 pt-2 text-zinc-500">
+            <button
+              type="button"
+              onClick={() => navigate('/chat')}
+              className="p-2 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+              title="New Chat"
+            >
+              <RefreshCw className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/knowledge')}
+              className="p-2 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+              title="Knowledge Base"
+            >
+              <FolderOpen className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/plugins')}
+              className="p-2 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+              title="Plugins & Connectors"
+            >
+              <Link2 className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-col items-center gap-2.5 text-zinc-500">
+          <button
+            type="button"
+            className="p-2 rounded-lg text-amber-600 bg-amber-50"
+            title="Light theme active"
+          >
+            <Sun className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('/settings')}
+            className="p-2 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+            title="Settings"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-stone-200 bg-stone-100 text-[11px] font-bold text-zinc-700 hover:border-rose-300 hover:text-rose-600 transition"
+            title={`Sign out (${user?.name ?? 'User'})`}
+          >
+            {initials || 'AG'}
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Navigation Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-30 w-64 shrink-0 border-r border-indigo-500/15 bg-[#070b1a]/95 backdrop-blur-xl flex flex-col transition-transform lg:static lg:translate-x-0 ${
-          sidebarOpen ? 'translate-x-0' : '-translate-x-full'
+        className={`fixed inset-y-0 left-0 z-30 w-60 shrink-0 border-r border-[#eceae6] bg-white flex flex-col transition-transform lg:static lg:translate-x-0 ${
+          sidebarOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
       >
-        {/* Brand Mascot */}
-        <div className="px-4 pt-4 pb-3 text-center relative">
+        {/* Brand Title */}
+        <div className="flex h-14 items-center justify-between px-4 border-b border-transparent">
+          <div className="flex items-center gap-2 mx-auto lg:mx-auto">
+            <span className="text-[15px] font-bold tracking-tight text-zinc-900">Abhi AI</span>
+          </div>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
-            className="absolute right-3 top-3 text-slate-400 hover:text-white lg:hidden"
+            className="text-zinc-400 hover:text-zinc-900 lg:hidden"
             aria-label="Close menu"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
-          <div className="mx-auto h-20 w-20 rounded-2xl overflow-hidden border border-cyan-400/35 shadow-[0_0_28px_rgba(56,189,248,0.28)] bg-[#070b18]">
-            <img
-              src="/abhi-logo.jpg?v=2"
-              alt="Abhi the Rockstar"
-              className="h-full w-full object-cover object-top"
-            />
-          </div>
-          <p className="mt-2.5 text-xl font-black tracking-tight italic bg-gradient-to-r from-amber-300 via-yellow-200 to-orange-400 bg-clip-text text-transparent">
-            Abhi the Rockstar
-          </p>
-          <p className="text-[11px] text-slate-400">Your AI Companion ⚡</p>
         </div>
 
-        {/* New Chat Button */}
-        <div className="px-3.5 pb-2.5 space-y-2.5">
+        {/* Action Buttons */}
+        <div className="px-3.5 pb-3 space-y-2">
           <button
             type="button"
-            onClick={() => navigate('/chat')}
-            className="w-full flex items-center justify-between rounded-xl bg-gradient-to-r from-blue-500 via-indigo-500 to-purple-500 px-3.5 py-2.5 text-xs font-semibold text-white shadow-[0_0_20px_rgba(99,102,241,0.45)] hover:brightness-110 transition"
+            onClick={() => {
+              setSidebarOpen(false);
+              navigate('/agents');
+            }}
+            className="w-full flex items-center justify-center gap-1.5 rounded-full omni-accent-btn px-3.5 py-2 text-xs font-semibold text-white transition"
           >
-            <span className="inline-flex items-center gap-2">
-              <SquarePen className="h-4 w-4" /> New Chat
-            </span>
-            <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-mono">Ctrl + N</span>
+            <Plus className="h-3.5 w-3.5" /> New Agent
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarOpen(false);
+              navigate('/plugins');
+            }}
+            className="w-full flex items-center justify-center gap-1.5 rounded-full border border-[#e7e5e4] bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 hover:bg-stone-50 transition"
+          >
+            <Puzzle className="h-3.5 w-3.5 text-zinc-500" /> Import Plugin
           </button>
 
-          <div className="relative">
-            <Search className="h-3.5 w-3.5 text-slate-500 absolute left-3 top-2.5" />
+          {/* Search */}
+          <div className="relative pt-1.5">
+            <Search className="h-3.5 w-3.5 text-zinc-400 absolute left-3 top-[17px]" />
             <input
-              value={chatSearch}
-              onChange={(e) => setChatSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && chatSearch.trim()) {
-                  navigate('/chat');
-                }
-              }}
-              placeholder="Search chats..."
-              className="w-full rounded-xl border border-slate-800 bg-[#0b1024] pl-8 pr-3 py-2 text-xs text-slate-200 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+              value={sidebarSearch}
+              onChange={(e) => setSidebarSearch(e.target.value)}
+              placeholder="Search..."
+              className="w-full rounded-xl border border-[#eceae6] bg-[#fafaf9] pl-8 pr-11 py-1.5 text-xs text-zinc-800 placeholder:text-zinc-400 focus:border-amber-400 focus:bg-white focus:outline-none"
             />
+            <span className="pointer-events-none absolute right-2.5 top-[15px] rounded border border-stone-200 bg-white px-1 text-[9px] text-zinc-400 font-medium">
+              ⌘ F
+            </span>
           </div>
         </div>
 
-        {/* Nav Links */}
-        <nav className="flex-1 px-3 py-1 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map(({ to, label, icon: Icon, end }) => (
-            <NavLink
-              key={to}
-              to={to}
-              end={end}
-              onClick={() => setSidebarOpen(false)}
-              className={({ isActive }) =>
-                `flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-xs font-medium transition ${
-                  isActive
-                    ? 'bg-gradient-to-r from-blue-600/35 to-indigo-600/20 text-white border border-indigo-400/35 shadow-[inset_0_0_16px_rgba(59,130,246,0.2)]'
-                    : 'text-slate-400 hover:bg-slate-800/50 hover:text-white border border-transparent'
-                }`
-              }
+        {/* Collapsible Navigation Groups */}
+        <nav className="flex-1 px-3 py-1 space-y-3 overflow-y-auto text-xs">
+          <NavLink
+            to="/"
+            end
+            onClick={() => setSidebarOpen(false)}
+            className={({ isActive }) =>
+              `flex items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium transition ${
+                isActive ? 'bg-amber-50 text-amber-800' : 'text-zinc-600 hover:bg-stone-50 hover:text-zinc-900'
+              }`
+            }
+          >
+            <LayoutGrid className="h-4 w-4" /> Dashboards
+          </NavLink>
+
+          {/* Workspace Group */}
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => setWorkspaceOpen((v) => !v)}
+              className="w-full flex items-center justify-between px-2.5 py-1.5 font-medium text-zinc-700 hover:text-zinc-900"
             >
-              <Icon className="h-4 w-4" />
-              {label}
-            </NavLink>
-          ))}
+              <span className="inline-flex items-center gap-2.5">
+                <FolderOpen className="h-4 w-4 text-zinc-500" /> Workspace
+              </span>
+              {workspaceOpen ? <ChevronDown className="h-3.5 w-3.5 text-zinc-400" /> : <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />}
+            </button>
+            {workspaceOpen && (
+              <div className="ml-4 border-l border-stone-200 pl-3 space-y-0.5 py-0.5">
+                {filteredWorkspace.map(({ to, label }) => (
+                  <NavLink
+                    key={to}
+                    to={to}
+                    onClick={() => setSidebarOpen(false)}
+                    className={({ isActive }) =>
+                      `block rounded-lg px-2.5 py-1.5 text-[12px] transition ${
+                        isActive
+                          ? 'bg-orange-50 font-semibold text-zinc-900'
+                          : 'text-zinc-500 hover:bg-stone-50 hover:text-zinc-900'
+                      }`
+                    }
+                  >
+                    {label}
+                  </NavLink>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* General Group */}
+          <div className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => setGeneralOpen((v) => !v)}
+              className="w-full flex items-center justify-between px-2.5 py-1.5 font-medium text-zinc-700 hover:text-zinc-900"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <Home className="h-4 w-4 text-zinc-500" /> General
+              </span>
+              {generalOpen ? <ChevronDown className="h-3.5 w-3.5 text-zinc-400" /> : <ChevronRight className="h-3.5 w-3.5 text-zinc-400" />}
+            </button>
+            {generalOpen && (
+              <div className="ml-4 border-l border-stone-200 pl-3 space-y-0.5 py-0.5">
+                <NavLink
+                  to="/settings"
+                  onClick={() => setSidebarOpen(false)}
+                  className={({ isActive }) =>
+                    `block rounded-lg px-2.5 py-1.5 text-[12px] transition ${
+                      isActive ? 'bg-orange-50 font-semibold text-zinc-900' : 'text-zinc-500 hover:bg-stone-50 hover:text-zinc-900'
+                    }`
+                  }
+                >
+                  Settings &amp; Account
+                </NavLink>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full text-left flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] text-zinc-500 hover:bg-rose-50 hover:text-rose-600 transition"
+                >
+                  <LogOut className="h-3 w-3" /> Sign out
+                </button>
+              </div>
+            )}
+          </div>
+
+          {organizations.length > 1 && (
+            <div className="pt-2">
+              <select
+                value={activeOrgId ?? ''}
+                onChange={(e) => setActiveOrgId(e.target.value)}
+                className="w-full rounded-lg border border-stone-200 bg-stone-50 px-2.5 py-1.5 text-[11px] text-zinc-700"
+              >
+                {organizations.map((org) => (
+                  <option key={org.id} value={org.id}>
+                    {org.name} ({org.role})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </nav>
 
-        {/* Active Org Selector (when multi-org) */}
-        {organizations.length > 1 && (
-          <div className="px-3.5 pb-2">
-            <select
-              value={activeOrgId ?? ''}
-              onChange={(e) => setActiveOrgId(e.target.value)}
-              className="w-full rounded-lg border border-slate-800 bg-[#0b1024] px-2.5 py-1.5 text-[11px] text-slate-300"
-            >
-              {organizations.map((org) => (
-                <option key={org.id} value={org.id}>
-                  {org.name} ({org.role})
-                </option>
-              ))}
-            </select>
+        {/* Bottom Warm Amber Premium Card */}
+        <div className="m-3 rounded-2xl omni-premium-card p-3.5 text-white">
+          <div className="flex items-center gap-1.5 text-xs font-bold">
+            <Sparkles className="h-3.5 w-3.5 text-amber-200" />
+            Premium Plan
           </div>
-        )}
-
-        {/* Upgrade Promo Card */}
-        <div className="mx-3 mb-2.5 rounded-2xl border border-purple-500/35 bg-gradient-to-b from-purple-950/50 to-indigo-950/40 p-3.5 text-center">
-          <div className="mx-auto mb-1.5 flex h-8 w-8 items-center justify-center rounded-full bg-purple-500/20">
-            <Rocket className="h-4 w-4 text-amber-300" />
-          </div>
-          <p className="text-xs font-bold text-white">Upgrade to Pro</p>
-          <p className="mt-0.5 text-[10px] text-slate-400 leading-snug">
-            Unlock more powerful features &amp; models
+          <p className="mt-1 text-[11px] text-amber-50/90 leading-snug">
+            Upgrade to Premium Plan to unlock more features you need.
           </p>
           <button
             type="button"
             onClick={() => navigate('/settings')}
-            className="mt-2.5 w-full rounded-lg bg-gradient-to-r from-indigo-500 to-purple-500 py-1.5 text-[11px] font-semibold text-white hover:brightness-110"
+            className="mt-3 w-full rounded-lg bg-white py-1.5 text-[11px] font-semibold text-zinc-900 hover:bg-amber-50 transition"
           >
-            Upgrade →
+            Upgrade Premium
           </button>
-        </div>
-
-        {/* User Footer */}
-        <div className="border-t border-indigo-500/15 p-3 flex items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-600/30 border border-indigo-400/40 text-xs font-bold text-indigo-200">
-            {initials || 'AG'}
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-xs font-semibold text-white truncate">{user?.name ?? 'User'}</p>
-            <p className="text-[10px] text-slate-400 truncate">
-              {organizations.find((o) => o.id === activeOrgId)?.role ?? 'Free Plan'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-800 hover:text-rose-300"
-            title="Sign out"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
-          <ChevronRight className="h-3.5 w-3.5 text-slate-600 hidden" />
         </div>
       </aside>
 
-      {/* Main Content Shell */}
+      {/* Main Content Area */}
       <div className="flex flex-1 flex-col min-w-0">
-        {/* Top Bar */}
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-indigo-500/15 bg-[#070b1a]/70 backdrop-blur-md px-4 lg:px-6">
-          <div className="flex items-center gap-3">
+        {/* Clean Minimal White Header */}
+        <header className="flex h-14 shrink-0 items-center justify-between border-b border-[#eceae6] bg-white px-4 lg:px-6">
+          <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={toggleSidebar}
-              className="rounded-md p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white lg:hidden"
+              className="rounded-lg p-1.5 text-zinc-500 hover:bg-stone-100 lg:hidden"
               aria-label="Open menu"
             >
               <Menu className="h-5 w-5" />
             </button>
-            <Sparkles className="h-4 w-4 text-purple-400" />
-            <span className="text-xs sm:text-sm font-medium tracking-wide text-slate-200">
-              Dream • Search • Learn • Achieve
-            </span>
+
+            <button
+              type="button"
+              onClick={() => navigate('/settings')}
+              className="inline-flex items-center gap-1.5 rounded-lg omni-accent-btn px-3 py-1.5 text-[11px] font-semibold text-white transition"
+            >
+              <Crown className="h-3 w-3" /> Upgrade Plan
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/chat')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#eceae6] bg-white px-3 py-1.5 text-[11px] font-medium text-zinc-700 hover:bg-stone-50 transition"
+            >
+              <History className="h-3.5 w-3.5 text-zinc-500" /> History
+            </button>
           </div>
 
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={toggleDarkMode}
-              className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-[#0d132b] px-2 py-1 text-slate-300 hover:border-indigo-500"
-              title="Toggle theme"
+          <div className="flex items-center gap-2 sm:gap-3 text-zinc-500">
+            <span
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-stone-50 px-2.5 py-1 text-[11px] font-medium"
+              title="Database connectivity"
             >
-              <Sun className={`h-3.5 w-3.5 ${!darkMode ? 'text-amber-400' : 'text-slate-500'}`} />
-              <Moon className={`h-3.5 w-3.5 ${darkMode ? 'text-cyan-300' : 'text-slate-500'}`} />
-            </button>
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  isOnline ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-amber-400'
-                }`}
-              />
-              <span className={isOnline ? 'text-emerald-300' : 'text-amber-300'}>
-                {isOnline ? 'Online' : 'Connecting'}
+              <span className={`h-1.5 w-1.5 rounded-full ${isOnline ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+              <span className={isOnline ? 'text-emerald-700' : 'text-amber-700'}>
+                {isOnline ? 'Online' : 'Waking up'}
               </span>
             </span>
+
             <button
               type="button"
-              onClick={handleFullscreen}
-              className="text-slate-400 hover:text-white hidden sm:inline-flex"
-              title="Toggle fullscreen"
+              onClick={handleShare}
+              className="p-1.5 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+              title={copiedLink ? 'Link copied!' : 'Share'}
             >
-              <Maximize2 className="h-4 w-4" />
+              <Share2 className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/chat')}
+              className="p-1.5 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+              title="Messages"
+            >
+              <Mail className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/agents')}
+              className="p-1.5 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+              title="Agent Approvals & Alerts"
+            >
+              <Bell className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/settings')}
+              className="p-1.5 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition lg:hidden"
+              title="Settings"
+            >
+              <Settings className="h-4 w-4" />
             </button>
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 lg:p-6">
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 omni-subpage">
           <Outlet />
         </main>
       </div>

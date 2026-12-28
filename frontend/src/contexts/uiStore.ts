@@ -18,7 +18,7 @@ interface UiState {
 
 export const useUiStore = create<UiState>((set) => ({
   sidebarOpen: false,
-  darkMode: true,
+  darkMode: false,
   agentActivity: {
     searching: 'done',
     retrieving: 'done',

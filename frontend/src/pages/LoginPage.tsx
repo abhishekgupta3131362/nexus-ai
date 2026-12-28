@@ -35,25 +35,25 @@ export function LoginPage() {
     <AuthLayout title="Sign in" subtitle="Access your organizations, documents, and AI workflows.">
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label className="block text-xs font-medium text-slate-300 mb-1">Email</label>
+          <label className="block text-xs font-medium text-zinc-700 mb-1">Email</label>
           <input
             type="email"
             required
             autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-brand-500 focus:outline-none"
+            className="w-full rounded-xl border border-stone-200 bg-[#fafaf9] px-3 py-2.5 text-sm text-zinc-900 focus:border-amber-500 focus:bg-white focus:outline-none"
           />
         </div>
         <div>
-          <label className="block text-xs font-medium text-slate-300 mb-1">Password</label>
+          <label className="block text-xs font-medium text-zinc-700 mb-1">Password</label>
           <input
             type="password"
             required
             autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-brand-500 focus:outline-none"
+            className="w-full rounded-xl border border-stone-200 bg-[#fafaf9] px-3 py-2.5 text-sm text-zinc-900 focus:border-amber-500 focus:bg-white focus:outline-none"
           />
         </div>
 
@@ -66,16 +66,16 @@ export function LoginPage() {
         <button
           type="submit"
           disabled={loading}
-          className="w-full rounded-lg bg-brand-600 py-2.5 text-sm font-semibold text-white hover:bg-brand-500 disabled:opacity-50"
+          className="w-full rounded-full omni-accent-btn py-2.5 text-sm font-semibold text-white disabled:opacity-50 transition"
         >
           {loading ? 'Signing in…' : 'Sign in'}
         </button>
 
-        <div className="flex items-center justify-between text-xs text-slate-400 pt-2">
-          <Link to="/forgot-password" className="hover:text-indigo-300">
+        <div className="flex items-center justify-between text-xs text-zinc-500 pt-2">
+          <Link to="/forgot-password" className="hover:text-amber-700">
             Forgot password?
           </Link>
-          <Link to="/register" className="hover:text-indigo-300">
+          <Link to="/register" className="hover:text-amber-700 font-medium">
             Create account
           </Link>
         </div>
