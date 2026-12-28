@@ -9,7 +9,7 @@ export async function checkAiServiceHealth(): Promise<AiServiceHealth> {
   const env = getEnv();
   const start = performance.now();
   try {
-    const response = await fetch(`${env.AI_SERVICE_URL.replace(/\/$/, '')}/health`, {
+    const response = await fetch(`${env.AI_SERVICE_URL.replace(/\/$/, '')}/live`, {
       method: 'GET',
       signal: AbortSignal.timeout(3000),
     });

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import {
   Activity,
   Bot,
@@ -676,8 +675,8 @@ export function AgentsPage() {
                   {activeExec.finalOutput && (
                     <div className="space-y-2 pt-2 border-t border-indigo-500/10">
                       <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">Final Agent Report</h3>
-                      <div className="rounded-xl border border-indigo-500/15 bg-slate-950/70 p-4 prose prose-invert prose-sm max-w-none text-slate-200">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{activeExec.finalOutput}</ReactMarkdown>
+                      <div className="rounded-xl border border-indigo-500/15 bg-slate-950/70 p-4">
+                        <MarkdownRenderer content={activeExec.finalOutput} />
                       </div>
                     </div>
                   )}

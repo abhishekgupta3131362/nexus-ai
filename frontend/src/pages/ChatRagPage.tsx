@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import {
   Check,
   Copy,
@@ -357,11 +356,7 @@ export function ChatRagPage() {
                 }`}
               >
                 {msg.role === 'ASSISTANT' ? (
-                  <div className="prose prose-invert prose-sm max-w-none leading-relaxed">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {msg.content || (msg.status === 'STREAMING' ? '…' : '')}
-                    </ReactMarkdown>
-                  </div>
+                  <MarkdownRenderer content={msg.content || (msg.status === 'STREAMING' ? '…' : '')} />
                 ) : (
                   <p className="whitespace-pre-wrap">{msg.content}</p>
                 )}

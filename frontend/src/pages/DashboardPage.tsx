@@ -1,7 +1,6 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import {
   Activity,
   Bot,
@@ -277,9 +276,7 @@ export function DashboardPage() {
                 Open full chat →
               </button>
             </div>
-            <div className="prose prose-invert prose-sm max-w-none leading-relaxed space-y-2 [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_li]:my-1 [&_strong]:text-white">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{answer || 'Thinking…'}</ReactMarkdown>
-            </div>
+            <MarkdownRenderer content={answer || 'Thinking…'} />
             {citations.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-800">
                 {citations.map((c) => (
