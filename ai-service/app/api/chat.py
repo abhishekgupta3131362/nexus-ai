@@ -194,8 +194,9 @@ async def _stream_conversational_rag(
     active_provider = provider
     usage_dict = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
 
-    # 4. Real token-by-token streaming with automatic provider failover before first token
+    # 4. Real token-by-token streaming with automatic provider failover & RECITATION recovery
     streamed_any = False
+    hit_recitation = False
     errors_summary: List[str] = []
     for idx, candidate in enumerate(provider_chain):
         cand_model = (
@@ -210,7 +211,7 @@ async def _stream_conversational_rag(
                     LLMMessage(role="user", content=user_prompt),
                 ],
                 model=cand_model,
-                temperature=settings.llm_temperature,
+                temperature=0.45 if candidate.provider_name == "gemini" else settings.llm_temperature,
                 max_tokens=settings.llm_max_tokens,
             ):
                 if await request.is_disconnected():
@@ -232,12 +233,24 @@ async def _stream_conversational_rag(
                             "delta": chunk.delta,
                         },
                     )
-                if chunk.done and chunk.usage:
-                    usage_dict = {
-                        "inputTokens": chunk.usage.input_tokens,
-                        "outputTokens": chunk.usage.output_tokens,
-                        "totalTokens": chunk.usage.total_tokens,
-                    }
+                if chunk.done:
+                    if chunk.usage:
+                        usage_dict = {
+                            "inputTokens": chunk.usage.input_tokens,
+                            "outputTokens": chunk.usage.output_tokens,
+                            "totalTokens": chunk.usage.total_tokens,
+                        }
+                    fr = (chunk.finish_reason or "").upper()
+                    if "RECITATION" in fr or "MAX_TOKENS" in fr:
+                        hit_recitation = True
+                        logger.warning(
+                            "Stream ended early (%s) provider=%s model=%s msg=%s chars=%s; auto-continuing",
+                            fr,
+                            candidate.provider_name,
+                            cand_model,
+                            payload.messageId,
+                            len(accumulated),
+                        )
             if streamed_any:
                 break
         except LLMProviderError as exc:
@@ -259,6 +272,55 @@ async def _stream_conversational_rag(
         yield _sse("error", {"code": "LLM_STREAM_ERROR", "message": detail})
         return
     provider = active_provider
+
+    # 4b. Seamless auto-continuation when Gemini stops mid-sentence (RECITATION / MAX_TOKENS)
+    if hit_recitation:
+        cont_prompt = (
+            "The previous response stopped mid-sentence. Continue smoothly from EXACTLY where it left off "
+            "using completely fresh, original conversational wording (do NOT repeat textbook/Wikipedia phrasing) "
+            "and finish every remaining point, law, formula, example, and a quick summary table."
+        )
+        cont_messages = [
+            LLMMessage(role="system", content=system_prompt),
+            LLMMessage(role="user", content=user_prompt),
+            LLMMessage(role="assistant", content=accumulated),
+            LLMMessage(role="user", content=cont_prompt),
+        ]
+        # Prefer a different provider (e.g. Groq) if available; otherwise retry Gemini with higher temp
+        cont_order = [p for p in provider_chain if p.provider_name != active_provider.provider_name] + [active_provider]
+        for cont_provider in cont_order:
+            cont_model = route_model_for_task(cont_provider, "chat")
+            cont_got = False
+            try:
+                async for cchunk in cont_provider.stream(
+                    messages=cont_messages,
+                    model=cont_model,
+                    temperature=0.65 if cont_provider.provider_name == "gemini" else 0.3,
+                    max_tokens=settings.llm_max_tokens,
+                ):
+                    if await request.is_disconnected():
+                        return
+                    if cchunk.delta:
+                        if not cont_got:
+                            spacer = " " if accumulated and not accumulated.endswith((" ", "\n")) else ""
+                            if spacer:
+                                accumulated += spacer
+                                yield _sse("token", {"conversationId": payload.conversationId, "messageId": payload.messageId, "delta": spacer})
+                        cont_got = True
+                        accumulated += cchunk.delta
+                        yield _sse(
+                            "token",
+                            {"conversationId": payload.conversationId, "messageId": payload.messageId, "delta": cchunk.delta},
+                        )
+                    if cchunk.done and cchunk.usage:
+                        usage_dict["inputTokens"] += cchunk.usage.input_tokens
+                        usage_dict["outputTokens"] += cchunk.usage.output_tokens
+                        usage_dict["totalTokens"] += cchunk.usage.total_tokens
+                if cont_got:
+                    break
+            except LLMProviderError as exc:
+                logger.warning("Continuation failed on %s: %s", cont_provider.provider_name, exc.message[:120])
+                continue
 
     # 5. Validate citations strictly against real retrieved chunks belonging to caller's org
     validated_citations = validate_citations(

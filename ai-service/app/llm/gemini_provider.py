@@ -108,6 +108,7 @@ class GoogleGeminiProvider(LLMProvider):
 
         def _worker() -> None:
             last_usage = TokenUsage()
+            last_finish_reason: Optional[str] = None
             try:
                 stream_iter = self._client.models.generate_content_stream(
                     model=chosen,
@@ -118,6 +119,11 @@ class GoogleGeminiProvider(LLMProvider):
                     usage = self._extract_usage(chunk)
                     if usage.total_tokens > 0:
                         last_usage = usage
+                    cands = getattr(chunk, "candidates", None)
+                    if cands:
+                        fr = getattr(cands[0], "finish_reason", None)
+                        if fr is not None:
+                            last_finish_reason = str(getattr(fr, "name", fr))
                     text = getattr(chunk, "text", None) or ""
                     if text:
                         loop.call_soon_threadsafe(
@@ -132,6 +138,7 @@ class GoogleGeminiProvider(LLMProvider):
                         provider=self.provider_name,
                         model=chosen,
                         usage=last_usage,
+                        finish_reason=last_finish_reason,
                     ),
                 )
             except Exception as exc:

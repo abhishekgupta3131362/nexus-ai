@@ -35,6 +35,7 @@ class LLMStreamChunk:
     provider: str = ""
     model: str = ""
     usage: Optional[TokenUsage] = None
+    finish_reason: Optional[str] = None
 
 
 class LLMProviderError(Exception):
