@@ -59,7 +59,8 @@ model Organization {
   agentTasks    AgentTask[]
   agentEvents   AgentExecutionEvent[]
   agentApprovals AgentApproval[]
-  workflows     Workflow[]
+  plugins        Plugin[]
+  workflows      Workflow[]
   wfExecs       WorkflowExecution[]
   conversations Conversation[]
 
@@ -503,6 +504,38 @@ model LangGraphCheckpointWrite {
 
   @@id([threadId, checkpointNs, checkpointId, taskId, idx])
   @@map("langgraph_checkpoint_writes")
+}
+
+// =============================================================================
+// Plugins Marketplace & Custom Connectors (Foundation for Phase 8 Tool Registry)
+// =============================================================================
+
+model Plugin {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String   @map("organization_id") @db.Uuid
+  createdBy        String?  @map("created_by") @db.Uuid
+  name             String   @db.VarChar(100)
+  slug             String   @db.VarChar(80)
+  description      String   @default("") @db.Text
+  category         String   @default("custom") @db.VarChar(48)
+  pluginType       String   @default("BUILTIN") @map("plugin_type") @db.VarChar(32)
+  endpointUrl      String?  @map("endpoint_url") @db.VarChar(500)
+  authType         String   @default("NONE") @map("auth_type") @db.VarChar(32)
+  secretHint       String?  @map("secret_hint") @db.VarChar(64)
+  encryptedSecret  String?  @map("encrypted_secret") @db.Text
+  capabilities     String[] @default([])
+  requiresApproval Boolean  @default(true) @map("requires_approval")
+  isEnabled        Boolean  @default(true) @map("is_enabled")
+  isVerified       Boolean  @default(false) @map("is_verified")
+  configJson       Json     @default("{}") @map("config_json")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, slug])
+  @@index([organizationId, isEnabled])
+  @@map("plugins")
 }
 
 model Workflow {

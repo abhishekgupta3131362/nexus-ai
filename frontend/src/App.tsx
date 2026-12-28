@@ -9,6 +9,7 @@ import { DashboardPage } from '@/pages/DashboardPage';
 import { DocumentsPage } from '@/pages/DocumentsPage';
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
 import { LoginPage } from '@/pages/LoginPage';
+import { PluginsPage } from '@/pages/PluginsPage';
 import { RegisterPage } from '@/pages/RegisterPage';
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
 import { SettingsPage } from '@/pages/SettingsPage';
@@ -50,6 +51,9 @@ export function App() {
             </Route>
             <Route element={<ProtectedRoute requiredPermission="workflow:execute" />}>
               <Route path="/workflows" element={<WorkflowsPage />} />
+            </Route>
+            <Route element={<ProtectedRoute requiredPermission="agent:execute" />}>
+              <Route path="/plugins" element={<PluginsPage />} />
             </Route>
             <Route path="/settings" element={<SettingsPage />} />
           </Route>

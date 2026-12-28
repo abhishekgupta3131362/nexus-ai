@@ -23,7 +23,7 @@ export class TestEmailCapture implements EmailProvider {
  * when a live PostgreSQL instance is not attached. Implements the same unique checks,
  * atomic updateMany semantics, relations, and $transaction callback used in production.
  */
-export function createTestPrismaHarness(): { prisma: PrismaClient; raw: { users: Row[]; refreshTokens: Row[]; passwordResetTokens: Row[]; emailVerificationTokens: Row[]; roles: Row[]; orgs: Row[]; members: Row[]; auditLogs: Row[]; documents: Row[]; documentVersions: Row[]; documentJobs: Row[]; documentContents: Row[]; agents: Row[]; agentExecutions: Row[]; agentTasks: Row[]; agentEvents: Row[]; agentApprovals: Row[] } } {
+export function createTestPrismaHarness(): { prisma: PrismaClient; raw: { users: Row[]; refreshTokens: Row[]; passwordResetTokens: Row[]; emailVerificationTokens: Row[]; roles: Row[]; orgs: Row[]; members: Row[]; auditLogs: Row[]; documents: Row[]; documentVersions: Row[]; documentJobs: Row[]; documentContents: Row[]; agents: Row[]; agentExecutions: Row[]; agentTasks: Row[]; agentEvents: Row[]; agentApprovals: Row[]; plugins: Row[] } } {
   const users: Row[] = [];
   const orgs: Row[] = [];
   const roles: Row[] = ROLES.map((r) => ({ id: crypto.randomUUID(), name: r.name, description: r.description }));
@@ -50,6 +50,7 @@ export function createTestPrismaHarness(): { prisma: PrismaClient; raw: { users:
   const agentTasks: Row[] = [];
   const agentEvents: Row[] = [];
   const agentApprovals: Row[] = [];
+  const plugins: Row[] = [];
 
   const matchesWhere = (row: Row, where: Row = {}): boolean => {
     for (const [k, v] of Object.entries(where)) {
@@ -441,6 +442,41 @@ export function createTestPrismaHarness(): { prisma: PrismaClient; raw: { users:
         return { count };
       },
     },
+    plugin: {
+      findMany: async ({ where }: { where: Row }) => plugins.filter((p) => matchesWhere(p, where)),
+      findFirst: async ({ where }: { where: Row }) => plugins.find((p) => matchesWhere(p, where)) ?? null,
+      create: async ({ data }: { data: Row }) => {
+        const now = new Date();
+        const row = { id: crypto.randomUUID(), createdAt: now, updatedAt: now, ...data };
+        plugins.push(row);
+        return row;
+      },
+      createMany: async ({ data, skipDuplicates }: { data: Row[]; skipDuplicates?: boolean }) => {
+        const now = new Date();
+        let count = 0;
+        for (const item of data) {
+          if (skipDuplicates && plugins.some((p) => p.organizationId === item.organizationId && p.slug === item.slug)) {
+            continue;
+          }
+          plugins.push({ id: crypto.randomUUID(), createdAt: now, updatedAt: now, ...item });
+          count += 1;
+        }
+        return { count };
+      },
+      update: async ({ where, data }: { where: Row; data: Row }) => {
+        const row = plugins.find((p) => matchesWhere(p, where));
+        if (!row) throw new Error('Plugin not found');
+        Object.assign(row, data, { updatedAt: new Date() });
+        return row;
+      },
+      deleteMany: async ({ where }: { where: Row }) => {
+        const before = plugins.length;
+        for (let i = plugins.length - 1; i >= 0; i -= 1) {
+          if (matchesWhere(plugins[i], where)) plugins.splice(i, 1);
+        }
+        return { count: before - plugins.length };
+      },
+    },
   };
 
   return {
@@ -463,6 +499,7 @@ export function createTestPrismaHarness(): { prisma: PrismaClient; raw: { users:
       agentTasks,
       agentEvents,
       agentApprovals,
+      plugins,
     },
   };
 }

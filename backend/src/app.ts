@@ -23,6 +23,7 @@ import { createConversationsRouter, createMessagesRouter } from './routes/conver
 import { createDocumentsRouter } from './routes/documents.routes.js';
 import { createHealthRouter, type HealthDependencies } from './routes/health.js';
 import { createOrganizationsRouter } from './routes/organizations.routes.js';
+import { createPluginsRouter } from './routes/plugins.routes.js';
 import { createRagRouter } from './routes/rag.routes.js';
 import { createUsersRouter } from './routes/users.routes.js';
 import { createWorkflowsRouter } from './routes/workflows.routes.js';
@@ -199,6 +200,16 @@ export function createApp({
     app.use(
       '/api/v1/workflows',
       createWorkflowsRouter(
+        prisma,
+        auditService,
+        authenticate,
+        requireOrganizationMembership,
+        requirePermission,
+      ),
+    );
+    app.use(
+      '/api/v1/plugins',
+      createPluginsRouter(
         prisma,
         auditService,
         authenticate,
