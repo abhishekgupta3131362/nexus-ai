@@ -11,6 +11,8 @@ const streamChatSchema = z.object({
   mode: z.enum(['hybrid', 'semantic', 'keyword']).default('hybrid'),
   topK: z.coerce.number().int().min(1).max(12).default(6),
   allowGeneralKnowledge: z.boolean().optional(),
+  provider: z.enum(['auto', 'gemini', 'groq', 'grok', 'xai', 'openai']).optional(),
+  model: z.string().trim().max(120).optional(),
 });
 
 function writeSse(res: Response, event: string, data: unknown): void {
@@ -28,6 +30,26 @@ export function createChatRouter(
 ): Router {
   const router = Router();
   router.use(authenticate, requireOrganizationMembership);
+
+  router.get('/providers', requirePermission('document:read'), async (_req, res) => {
+    const env = getEnv();
+    try {
+      const upstream = await fetch(`${env.AI_SERVICE_URL.replace(/\/$/, '')}/internal/v1/chat/providers`, {
+        method: 'GET',
+        headers: {
+          ...(env.INTERNAL_SERVICE_SECRET ? { 'X-Internal-Secret': env.INTERNAL_SERVICE_SECRET } : {}),
+        },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!upstream.ok) {
+        res.json({ data: [] });
+        return;
+      }
+      res.json(await upstream.json());
+    } catch {
+      res.json({ data: [] });
+    }
+  });
 
   router.get('/usage', requirePermission('document:read'), async (req, res, next) => {
     try {
@@ -152,6 +174,8 @@ export function createChatRouter(
           mode: parsed.data.mode,
           topK: parsed.data.topK,
           allowGeneralKnowledge: parsed.data.allowGeneralKnowledge,
+          provider: parsed.data.provider,
+          model: parsed.data.model,
           requestId: String(req.id ?? ''),
         }),
         signal: abortController.signal,

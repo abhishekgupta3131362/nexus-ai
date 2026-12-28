@@ -54,3 +54,23 @@ def test_grok_provider_missing_key_raises(monkeypatch: pytest.MonkeyPatch):
 
     with pytest.raises(LLMProviderError):
         factory.get_llm_provider()
+
+
+def test_multi_provider_fallback_chain_and_safe_model_guard(monkeypatch: pytest.MonkeyPatch):
+    _base_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "gem-test-123")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-test-456")
+    # Misconfigured Groq model name must NEVER be sent to Gemini!
+    monkeypatch.setenv("LLM_MODEL", "llama-3.3-70b-versatile")
+    get_settings.cache_clear()
+
+    chain = factory.get_llm_providers_chain("groq")
+    assert [p.provider_name for p in chain] == ["grok", "gemini"]
+    assert factory.route_model_for_task(chain[1], "chat") == "gemini-3.5-flash-lite"
+
+    chain_gem = factory.get_llm_providers_chain("gemini")
+    assert [p.provider_name for p in chain_gem] == ["gemini", "grok"]
+
+    catalog = factory.list_available_providers()
+    assert any(p["id"] == "groq" and p["available"] for p in catalog)
+    assert any(p["id"] == "gemini" and p["available"] for p in catalog)

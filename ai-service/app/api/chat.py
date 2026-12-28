@@ -16,7 +16,7 @@ from app.conversation.citation_validator import validate_citations
 from app.conversation.context_manager import format_history_block, maybe_summarize_history
 from app.conversation.query_rewriter import rewrite_follow_up_query
 from app.llm.base import LLMMessage, LLMProviderError
-from app.llm.factory import get_llm_provider, route_model_for_task
+from app.llm.factory import get_llm_providers_chain, list_available_providers, route_model_for_task
 from app.prompts.loader import load_prompt, render_prompt
 from app.rag.service import retrieve_hybrid_chunks
 
@@ -39,6 +39,8 @@ class StreamChatRequest(BaseModel):
     mode: Literal["hybrid", "semantic", "keyword"] = "hybrid"
     topK: int = Field(default=6, ge=1, le=12)
     allowGeneralKnowledge: Optional[bool] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
     requestId: Optional[str] = None
 
 
@@ -76,7 +78,8 @@ async def _stream_conversational_rag(
     )
 
     try:
-        provider = get_llm_provider()
+        provider_chain = get_llm_providers_chain(payload.provider)
+        provider = provider_chain[0]
     except LLMProviderError as exc:
         yield _sse("error", {"code": "LLM_NOT_CONFIGURED", "message": exc.message})
         return
@@ -188,44 +191,72 @@ async def _stream_conversational_rag(
     )
 
     chat_model = route_model_for_task(provider, "chat")
+    active_provider = provider
     usage_dict = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
 
-    # 4. Real token-by-token streaming with disconnect check
-    try:
-        async for chunk in provider.stream(
-            messages=[
-                LLMMessage(role="system", content=system_prompt),
-                LLMMessage(role="user", content=user_prompt),
-            ],
-            model=chat_model,
-            temperature=settings.llm_temperature,
-            max_tokens=settings.llm_max_tokens,
-        ):
-            if await request.is_disconnected():
-                logger.info("Client disconnected mid-stream msg=%s", payload.messageId)
-                return
+    # 4. Real token-by-token streaming with automatic provider failover before first token
+    streamed_any = False
+    last_err: Optional[str] = None
+    for idx, candidate in enumerate(provider_chain):
+        cand_model = (
+            payload.model
+            if (idx == 0 and payload.model and payload.provider and payload.provider != "auto")
+            else route_model_for_task(candidate, "chat")
+        )
+        try:
+            async for chunk in candidate.stream(
+                messages=[
+                    LLMMessage(role="system", content=system_prompt),
+                    LLMMessage(role="user", content=user_prompt),
+                ],
+                model=cand_model,
+                temperature=settings.llm_temperature,
+                max_tokens=settings.llm_max_tokens,
+            ):
+                if await request.is_disconnected():
+                    logger.info("Client disconnected mid-stream msg=%s", payload.messageId)
+                    return
 
-            if chunk.delta:
-                if first_token_ms is None:
-                    first_token_ms = int((time.perf_counter() - started) * 1000)
-                accumulated += chunk.delta
-                yield _sse(
-                    "token",
-                    {
-                        "conversationId": payload.conversationId,
-                        "messageId": payload.messageId,
-                        "delta": chunk.delta,
-                    },
-                )
-            if chunk.done and chunk.usage:
-                usage_dict = {
-                    "inputTokens": chunk.usage.input_tokens,
-                    "outputTokens": chunk.usage.output_tokens,
-                    "totalTokens": chunk.usage.total_tokens,
-                }
-    except LLMProviderError as exc:
-        yield _sse("error", {"code": "LLM_STREAM_ERROR", "message": exc.message})
+                if chunk.delta:
+                    streamed_any = True
+                    active_provider = candidate
+                    chat_model = cand_model
+                    if first_token_ms is None:
+                        first_token_ms = int((time.perf_counter() - started) * 1000)
+                    accumulated += chunk.delta
+                    yield _sse(
+                        "token",
+                        {
+                            "conversationId": payload.conversationId,
+                            "messageId": payload.messageId,
+                            "delta": chunk.delta,
+                        },
+                    )
+                if chunk.done and chunk.usage:
+                    usage_dict = {
+                        "inputTokens": chunk.usage.input_tokens,
+                        "outputTokens": chunk.usage.output_tokens,
+                        "totalTokens": chunk.usage.total_tokens,
+                    }
+            if streamed_any:
+                break
+        except LLMProviderError as exc:
+            last_err = exc.message
+            logger.warning(
+                "Provider %s (%s) failed, attempting fallback: %s",
+                candidate.provider_name,
+                cand_model,
+                exc.message[:180],
+            )
+            if streamed_any:
+                yield _sse("error", {"code": "LLM_STREAM_ERROR", "message": exc.message})
+                return
+            continue
+
+    if not streamed_any:
+        yield _sse("error", {"code": "LLM_STREAM_ERROR", "message": last_err or "All configured LLM providers failed."})
         return
+    provider = active_provider
 
     # 5. Validate citations strictly against real retrieved chunks belonging to caller's org
     validated_citations = validate_citations(
@@ -289,6 +320,14 @@ async def _stream_conversational_rag(
             "firstTokenMs": first_token_ms or total_ms,
         },
     )
+
+
+@router.get("/providers")
+async def get_chat_providers(
+    x_internal_secret: Optional[str] = Header(default=None),
+):
+    _check_secret(x_internal_secret)
+    return {"data": list_available_providers()}
 
 
 @router.post("/stream")

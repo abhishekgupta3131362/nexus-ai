@@ -1,89 +1,175 @@
-"""Cached LLM provider factory with task-based model routing and fallback."""
+"""Cached multi-provider LLM factory with safe per-provider model guards and automatic failover."""
 
 from __future__ import annotations
 
-from typing import Dict, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from app.config.settings import get_settings
+from app.config.settings import Settings, get_settings
 from app.llm.base import LLMProvider, LLMProviderError
 from app.llm.gemini_provider import DEFAULT_GEMINI_MODEL, GoogleGeminiProvider
 from app.llm.grok_provider import DEFAULT_GROK_MODEL, GrokProvider
 from app.llm.openai_provider import DEFAULT_OPENAI_MODEL, OpenAIProvider
 
 TaskKind = Literal["chat", "rewrite", "summarize", "extract"]
+DEFAULT_XAI_MODEL = "grok-3-mini"
 
 _PROVIDER_CACHE: Dict[str, LLMProvider] = {}
 
 
-def _resolve_grok_key(settings) -> str:
+def _resolve_grok_key(settings: Settings) -> str:
     return (settings.groq_api_key or settings.grok_api_key or settings.xai_api_key or "").strip()
 
 
-def _resolve_grok_base_url(settings) -> str:
+def _resolve_grok_base_url(settings: Settings) -> str:
     if settings.xai_api_key and not (settings.groq_api_key or settings.grok_api_key):
         return "https://api.x.ai/v1"
     return settings.grok_base_url
 
 
+def _is_xai_endpoint(base_url: str) -> bool:
+    return "api.x.ai" in (base_url or "").lower()
+
+
+def _safe_model_for_provider(provider_name: str, candidate_model: str, settings: Settings) -> str:
+    """Prevents sending a Groq/OpenAI model ID to Gemini (or vice-versa)."""
+    cand = (candidate_model or "").strip()
+    if provider_name == "gemini":
+        if cand.lower().startswith("gemini"):
+            return cand
+        return DEFAULT_GEMINI_MODEL
+    if provider_name == "openai":
+        if cand.lower().startswith(("gpt-", "o1", "o3", "o4")):
+            return cand
+        return DEFAULT_OPENAI_MODEL
+    # grok / groq OpenAI-compatible endpoint
+    base_url = _resolve_grok_base_url(settings)
+    if _is_xai_endpoint(base_url):
+        if cand.lower().startswith("grok"):
+            return cand
+        return DEFAULT_XAI_MODEL
+    if cand and not cand.lower().startswith(("gemini", "claude")):
+        return cand
+    return settings.grok_model or DEFAULT_GROK_MODEL
+
+
+def _build_provider(provider_id: str, settings: Settings) -> Optional[LLMProvider]:
+    pid = provider_id.lower()
+    if pid in ("grok", "groq", "xai"):
+        key = _resolve_grok_key(settings)
+        if not key:
+            return None
+        base_url = _resolve_grok_base_url(settings)
+        model = _safe_model_for_provider("grok", settings.llm_model, settings)
+        cache_key = f"grok:{base_url}:{model}:{key[-6:]}"
+        if cache_key not in _PROVIDER_CACHE:
+            _PROVIDER_CACHE[cache_key] = GrokProvider(api_key=key, default_model=model, base_url=base_url)
+        return _PROVIDER_CACHE[cache_key]
+
+    if pid == "gemini":
+        key = (settings.gemini_api_key or "").strip()
+        if not key:
+            return None
+        model = _safe_model_for_provider("gemini", settings.llm_model, settings)
+        cache_key = f"gemini:{model}:{key[-6:]}"
+        if cache_key not in _PROVIDER_CACHE:
+            _PROVIDER_CACHE[cache_key] = GoogleGeminiProvider(api_key=key, default_model=model)
+        return _PROVIDER_CACHE[cache_key]
+
+    if pid == "openai":
+        key = (settings.openai_api_key or "").strip()
+        if not key:
+            return None
+        model = _safe_model_for_provider("openai", settings.llm_model, settings)
+        cache_key = f"openai:{model}:{key[-6:]}"
+        if cache_key not in _PROVIDER_CACHE:
+            _PROVIDER_CACHE[cache_key] = OpenAIProvider(api_key=key, default_model=model)
+        return _PROVIDER_CACHE[cache_key]
+
+    return None
+
+
+def list_available_providers() -> List[Dict[str, Any]]:
+    """Returns safe metadata (no keys!) describing configured LLM providers for the UI selector."""
+    settings = get_settings()
+    grok_key = _resolve_grok_key(settings)
+    grok_base = _resolve_grok_base_url(settings)
+    is_xai = _is_xai_endpoint(grok_base)
+
+    return [
+        {
+            "id": "groq" if not is_xai else "grok",
+            "label": "xAI Grok" if is_xai else "Groq • GPT-OSS 120B",
+            "model": _safe_model_for_provider("grok", settings.llm_model, settings),
+            "available": bool(grok_key),
+        },
+        {
+            "id": "gemini",
+            "label": "Gemini 3.5 Flash Lite",
+            "model": _safe_model_for_provider("gemini", settings.llm_model, settings),
+            "available": bool((settings.gemini_api_key or "").strip()),
+        },
+        {
+            "id": "openai",
+            "label": "OpenAI • GPT-4o Mini",
+            "model": _safe_model_for_provider("openai", settings.llm_model, settings),
+            "available": bool((settings.openai_api_key or "").strip()),
+        },
+    ]
+
+
+def get_llm_providers_chain(preferred: Optional[str] = None) -> List[LLMProvider]:
+    """Returns ordered list of configured providers: primary choice first, then automatic fallbacks."""
+    settings = get_settings()
+    choice = (preferred or settings.llm_provider or "auto").lower()
+
+    if choice in ("grok", "groq", "xai"):
+        order = ["grok", "gemini", "openai"]
+    elif choice == "gemini":
+        order = ["gemini", "grok", "openai"]
+    elif choice == "openai":
+        order = ["openai", "gemini", "grok"]
+    else:
+        # Auto mode prefers Groq/Grok (super fast) if configured, then Gemini, then OpenAI
+        order = ["gemini", "grok", "openai"]
+
+    chain: List[LLMProvider] = []
+    for pid in order:
+        built = _build_provider(pid, settings)
+        if built is not None:
+            chain.append(built)
+
+    if not chain:
+        raise LLMProviderError(
+            "none",
+            "No LLM API key configured (set GEMINI_API_KEY, GROQ_API_KEY/XAI_API_KEY, or OPENAI_API_KEY).",
+            retryable=False,
+        )
+    return chain
+
+
 def get_llm_provider(preferred: Optional[str] = None) -> LLMProvider:
     settings = get_settings()
     choice = (preferred or settings.llm_provider or "auto").lower()
-    cache_key = f"{choice}:{settings.llm_model}:{settings.grok_base_url}"
-    cached = _PROVIDER_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
-    grok_key = _resolve_grok_key(settings)
-
     if choice in ("grok", "groq", "xai"):
-        provider: LLMProvider = GrokProvider(
-            api_key=grok_key,
-            default_model=settings.llm_model or settings.grok_model or DEFAULT_GROK_MODEL,
-            base_url=_resolve_grok_base_url(settings),
-        )
-    elif choice == "openai":
-        provider = OpenAIProvider(
-            api_key=settings.openai_api_key,
-            default_model=settings.llm_model or DEFAULT_OPENAI_MODEL,
-        )
-    elif choice == "gemini":
-        provider = GoogleGeminiProvider(
-            api_key=settings.gemini_api_key,
-            default_model=settings.llm_model or DEFAULT_GEMINI_MODEL,
-        )
-    elif settings.gemini_api_key:
-        provider = GoogleGeminiProvider(
-            api_key=settings.gemini_api_key,
-            default_model=settings.llm_model or DEFAULT_GEMINI_MODEL,
-        )
-    elif grok_key:
-        provider = GrokProvider(
-            api_key=grok_key,
-            default_model=settings.llm_model or settings.grok_model or DEFAULT_GROK_MODEL,
-            base_url=_resolve_grok_base_url(settings),
-        )
-    elif settings.openai_api_key:
-        provider = OpenAIProvider(
-            api_key=settings.openai_api_key,
-            default_model=settings.llm_model or DEFAULT_OPENAI_MODEL,
-        )
-    else:
-        raise LLMProviderError(
-            "none",
-            "No LLM API key configured (set GEMINI_API_KEY, XAI_API_KEY/GROK_API_KEY, or OPENAI_API_KEY).",
-            retryable=False,
-        )
-
-    _PROVIDER_CACHE[cache_key] = provider
-    return provider
+        built = _build_provider("grok", settings)
+        if built is None:
+            raise LLMProviderError("grok", "GROQ_API_KEY / XAI_API_KEY is missing", retryable=False)
+        return built
+    if choice == "gemini":
+        built = _build_provider("gemini", settings)
+        if built is None:
+            raise LLMProviderError("gemini", "GEMINI_API_KEY is missing", retryable=False)
+        return built
+    if choice == "openai":
+        built = _build_provider("openai", settings)
+        if built is None:
+            raise LLMProviderError("openai", "OPENAI_API_KEY is missing", retryable=False)
+        return built
+    return get_llm_providers_chain(preferred=None)[0]
 
 
 def route_model_for_task(provider: LLMProvider, task: TaskKind) -> str:
     settings = get_settings()
-    if provider.provider_name == "grok":
-        return settings.llm_model or settings.grok_model or DEFAULT_GROK_MODEL
-    if provider.provider_name == "openai":
-        if task in ("rewrite", "summarize"):
-            return "gpt-4o-mini"
-        return settings.llm_model or DEFAULT_OPENAI_MODEL
-    return settings.llm_model or DEFAULT_GEMINI_MODEL
+    if provider.provider_name == "openai" and task in ("rewrite", "summarize"):
+        return DEFAULT_OPENAI_MODEL
+    return _safe_model_for_provider(provider.provider_name, settings.llm_model, settings)

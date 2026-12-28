@@ -14,7 +14,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { useUiStore } from '@/contexts/uiStore';
-import { streamChatMessage } from '@/services/chatService';
+import { listChatProviders, streamChatMessage } from '@/services/chatService';
 import { listDocuments, uploadDocument } from '@/services/documentService';
 import type { MessageCitationItem } from '@/types/chat';
 
@@ -41,6 +41,8 @@ export function DashboardPage() {
 
   const [prompt, setPrompt] = useState('');
   const [useKnowledge, setUseKnowledge] = useState(true);
+  const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'openai'>('auto');
+  const [answerMeta, setAnswerMeta] = useState<{ provider?: string; model?: string } | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [answer, setAnswer] = useState('');
   const [citations, setCitations] = useState<MessageCitationItem[]>([]);
@@ -50,12 +52,18 @@ export function DashboardPage() {
     queryKey: ['documents-summary'],
     queryFn: () => listDocuments({ page: 1, limit: 5 }),
   });
+  const providersQuery = useQuery({
+    queryKey: ['chat-providers'],
+    queryFn: listChatProviders,
+    staleTime: 60_000,
+  });
 
   async function runQuickAsk(text: string) {
     const q = text.trim();
     if (!q || streaming) return;
     setPrompt('');
     setAnswer('');
+    setAnswerMeta(null);
     setCitations([]);
     setStreaming(true);
     setAgentActivity({ searching: 'active', retrieving: 'idle', generating: 'idle' });
@@ -63,7 +71,7 @@ export function DashboardPage() {
     const controller = new AbortController();
     try {
       await streamChatMessage(
-        { content: q, mode: useKnowledge ? 'hybrid' : 'keyword', allowGeneralKnowledge: true },
+        { content: q, mode: useKnowledge ? 'hybrid' : 'keyword', allowGeneralKnowledge: true, provider: selectedProvider },
         controller.signal,
         {
           onStatus: (msg) => {
@@ -82,6 +90,7 @@ export function DashboardPage() {
           },
           onCompleted: (done) => {
             setAnswer(done.content);
+            setAnswerMeta({ provider: done.provider, model: done.model });
             setCitations(done.citations ?? []);
             setAgentActivity({ searching: 'done', retrieving: 'done', generating: 'done' });
             if (done.citations?.[0]) {
@@ -208,14 +217,38 @@ export function DashboardPage() {
               </button>
             </div>
 
-            <button
-              type="submit"
-              disabled={streaming || !prompt.trim()}
-              className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-40 transition"
-              title="Send"
-            >
-              {streaming ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-            </button>
+            <div className="flex items-center gap-2">
+              <select
+                value={selectedProvider}
+                onChange={(e) =>
+                  setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openai')
+                }
+                aria-label="Select AI model provider"
+                className="rounded-lg border border-[#eceae6] bg-[#fafaf9] px-2.5 py-1.5 text-xs font-medium text-zinc-700 focus:border-amber-400 focus:outline-none"
+              >
+                <option value="auto">Auto (Fallback)</option>
+                {(providersQuery.data && providersQuery.data.length > 0
+                  ? providersQuery.data
+                  : [
+                      { id: 'groq', label: 'Groq • GPT-OSS 120B', model: 'openai/gpt-oss-120b', available: true },
+                      { id: 'gemini', label: 'Gemini 3.5 Flash Lite', model: 'gemini-3.5-flash-lite', available: true },
+                    ]
+                ).map((p) => (
+                  <option key={p.id} value={p.id} disabled={!p.available}>
+                    {p.label}{!p.available ? ' (no key)' : ''}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="submit"
+                disabled={streaming || !prompt.trim()}
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-40 transition"
+                title="Send"
+              >
+                {streaming ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+              </button>
+            </div>
           </div>
 
           {uploadNote && <p className="mt-2.5 text-[11px] font-medium text-emerald-700">{uploadNote}</p>}
@@ -225,8 +258,13 @@ export function DashboardPage() {
         {(answer || streaming) && (
           <div className="w-full max-w-2xl omni-card rounded-2xl p-5 sm:p-6 text-left space-y-3">
             <div className="flex items-center justify-between border-b border-stone-100 pb-2.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-amber-800">
                 <Sparkles className="h-3.5 w-3.5 text-amber-600" /> RockAI
+                {answerMeta?.model && (
+                  <span className="rounded-full border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] font-normal text-zinc-500">
+                    {answerMeta.provider} • {answerMeta.model}
+                  </span>
+                )}
               </span>
               <button
                 type="button"

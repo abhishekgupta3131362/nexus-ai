@@ -29,6 +29,18 @@ export async function fetchMessages(conversationId: string): Promise<ChatMessage
   return data.data;
 }
 
+export interface ChatProviderOption {
+  id: 'gemini' | 'groq' | 'grok' | 'openai';
+  label: string;
+  model: string;
+  available: boolean;
+}
+
+export async function listChatProviders(): Promise<ChatProviderOption[]> {
+  const { data } = await apiClient.get<{ data: ChatProviderOption[] }>('/chat/providers');
+  return data.data;
+}
+
 export async function submitMessageFeedback(messageId: string, score: -1 | 1): Promise<void> {
   await apiClient.post(`/messages/${messageId}/feedback`, { score });
 }
@@ -59,6 +71,7 @@ export async function streamChatMessage(
     content: string;
     mode: 'hybrid' | 'semantic' | 'keyword';
     allowGeneralKnowledge: boolean;
+    provider?: 'auto' | 'gemini' | 'groq' | 'grok' | 'openai';
   },
   signal: AbortSignal,
   handlers: StreamHandlers,

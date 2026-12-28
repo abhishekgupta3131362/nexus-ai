@@ -20,6 +20,7 @@ import { apiClient } from '@/services/apiClient';
 import {
   deleteConversation,
   fetchMessages,
+  listChatProviders,
   listConversations,
   renameConversation,
   streamChatMessage,
@@ -36,6 +37,7 @@ export function ChatRagPage() {
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'hybrid' | 'semantic' | 'keyword'>('hybrid');
+  const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'openai'>('auto');
   const [allowGeneral, setAllowGeneral] = useState(true);
 
   const [streaming, setStreaming] = useState(false);
@@ -49,6 +51,11 @@ export function ChatRagPage() {
   const convsQuery = useQuery({
     queryKey: ['conversations'],
     queryFn: listConversations,
+  });
+  const providersQuery = useQuery({
+    queryKey: ['chat-providers'],
+    queryFn: listChatProviders,
+    staleTime: 60_000,
   });
 
   useEffect(() => {
@@ -108,6 +115,7 @@ export function ChatRagPage() {
           content: trimmed,
           mode,
           allowGeneralKnowledge: allowGeneral,
+          provider: selectedProvider,
         },
         controller.signal,
         {
@@ -422,12 +430,33 @@ export function ChatRagPage() {
         {/* Attach Bar + Composer */}
         <div className="border-t border-slate-800 p-3 space-y-2 bg-slate-900/70">
           <DocumentUploadDropzone compact onUploaded={() => setError('')} />
-          <form onSubmit={handleSubmit} className="flex gap-2">
+          <form onSubmit={handleSubmit} className="flex flex-wrap gap-2 items-center">
+            <select
+              value={selectedProvider}
+              onChange={(e) =>
+                setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openai')
+              }
+              aria-label="Select AI model provider"
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2.5 text-xs font-medium text-white focus:border-brand-500 focus:outline-none"
+            >
+              <option value="auto">Auto (Fallback)</option>
+              {(providersQuery.data && providersQuery.data.length > 0
+                ? providersQuery.data
+                : [
+                    { id: 'groq', label: 'Groq • GPT-OSS 120B', model: 'openai/gpt-oss-120b', available: true },
+                    { id: 'gemini', label: 'Gemini 3.5 Flash Lite', model: 'gemini-3.5-flash-lite', available: true },
+                  ]
+              ).map((p) => (
+                <option key={p.id} value={p.id} disabled={!p.available}>
+                  {p.label}{!p.available ? ' (no key)' : ''}
+                </option>
+              ))}
+            </select>
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask a question or follow-up…"
-              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-brand-500 focus:outline-none"
+              className="flex-1 min-w-[200px] rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-brand-500 focus:outline-none"
             />
             {streaming ? (
               <button
