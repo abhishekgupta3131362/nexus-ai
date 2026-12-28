@@ -11,11 +11,11 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
     <div className="min-h-screen bg-[#f7f5f2] flex items-center justify-center px-4 py-10">
       <div className="w-full max-w-md rounded-2xl omni-card p-8 omni-subpage">
         <div className="flex items-center gap-3.5 mb-6">
-          <div className="h-12 w-12 rounded-2xl overflow-hidden border border-amber-200 bg-amber-50 shadow-sm shrink-0">
+          <div className="h-12 w-12 rounded-2xl overflow-hidden border border-amber-500/30 bg-black shadow-sm shrink-0 p-0.5">
             <img
-              src="/abhi-logo.jpg?v=2"
+              src="/abhi-logo.jpg?v=3"
               alt="Abhi AI"
-              className="h-full w-full object-cover object-top"
+              className="h-full w-full object-contain scale-[1.45]"
             />
           </div>
           <div>

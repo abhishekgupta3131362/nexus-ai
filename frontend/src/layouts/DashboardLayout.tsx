@@ -105,13 +105,13 @@ export function DashboardLayout() {
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="h-9 w-9 overflow-hidden rounded-xl border border-amber-200 shadow-sm bg-amber-50 hover:scale-105 transition"
+            className="h-9 w-9 overflow-hidden rounded-xl border border-stone-900/10 shadow-sm bg-black hover:scale-105 transition p-0.5"
             title="Abhi AI"
           >
             <img
-              src="/abhi-logo.jpg?v=2"
+              src="/abhi-logo.jpg?v=3"
               alt="Abhi AI"
-              className="h-full w-full object-cover object-top"
+              className="h-full w-full object-contain scale-[1.45]"
             />
           </button>
 

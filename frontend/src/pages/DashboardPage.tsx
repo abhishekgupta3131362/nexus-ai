@@ -124,12 +124,12 @@ export function DashboardPage() {
     <div className="min-h-[calc(100vh-8rem)] flex flex-col justify-between max-w-5xl mx-auto pt-8 sm:pt-12 pb-6 gap-12">
       {/* Center Hero + Composer */}
       <div className="flex flex-col items-center text-center space-y-5">
-        {/* Centered Brand Emblem (ready to swap with user's new logo!) */}
-        <div className="h-14 w-14 overflow-hidden rounded-full border-2 border-amber-500/40 bg-amber-50 shadow-[0_6px_22px_-6px_rgba(201,109,27,0.45)]">
+        {/* Centered Brand Emblem */}
+        <div className="h-16 w-16 overflow-hidden rounded-2xl border border-amber-500/30 bg-black shadow-[0_8px_28px_-8px_rgba(201,109,27,0.45)] p-1">
           <img
-            src="/abhi-logo.jpg?v=2"
+            src="/abhi-logo.jpg?v=3"
             alt="Abhi AI"
-            className="h-full w-full object-cover object-top"
+            className="h-full w-full object-contain scale-[1.45]"
           />
         </div>
 
