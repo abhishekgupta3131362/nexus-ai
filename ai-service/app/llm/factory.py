@@ -127,10 +127,10 @@ def get_llm_providers_chain(preferred: Optional[str] = None) -> List[LLMProvider
     elif choice == "gemini":
         order = ["gemini", "grok", "openai"]
     elif choice == "openai":
-        order = ["openai", "gemini", "grok"]
+        order = ["openai", "grok", "gemini"]
     else:
-        # Auto mode prefers Groq/Grok (super fast) if configured, then Gemini, then OpenAI
-        order = ["gemini", "grok", "openai"]
+        # Auto mode prefers Groq/Grok (super fast, fewer 503 spikes), then Gemini, then OpenAI
+        order = ["grok", "gemini", "openai"]
 
     chain: List[LLMProvider] = []
     for pid in order:

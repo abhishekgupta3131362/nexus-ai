@@ -196,7 +196,7 @@ async def _stream_conversational_rag(
 
     # 4. Real token-by-token streaming with automatic provider failover before first token
     streamed_any = False
-    last_err: Optional[str] = None
+    errors_summary: List[str] = []
     for idx, candidate in enumerate(provider_chain):
         cand_model = (
             payload.model
@@ -241,12 +241,13 @@ async def _stream_conversational_rag(
             if streamed_any:
                 break
         except LLMProviderError as exc:
-            last_err = exc.message
+            short_msg = exc.message.replace("\n", " ")[:140]
+            errors_summary.append(f"{candidate.provider_name} ({cand_model}): {short_msg}")
             logger.warning(
                 "Provider %s (%s) failed, attempting fallback: %s",
                 candidate.provider_name,
                 cand_model,
-                exc.message[:180],
+                short_msg,
             )
             if streamed_any:
                 yield _sse("error", {"code": "LLM_STREAM_ERROR", "message": exc.message})
@@ -254,7 +255,8 @@ async def _stream_conversational_rag(
             continue
 
     if not streamed_any:
-        yield _sse("error", {"code": "LLM_STREAM_ERROR", "message": last_err or "All configured LLM providers failed."})
+        detail = " | ".join(errors_summary) if errors_summary else "All configured LLM providers failed."
+        yield _sse("error", {"code": "LLM_STREAM_ERROR", "message": detail})
         return
     provider = active_provider
 
