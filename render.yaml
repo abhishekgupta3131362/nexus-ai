@@ -1,4 +1,4 @@
-# Render Blueprint for NEXUS AI (Abhi the Rockstar)
+# Render Blueprint for NEXUS AI (RockAI)
 # Hosts all 3 services (Frontend Static Site + Node.js Backend + Python FastAPI AI Service)
 # connected to your existing Neon PostgreSQL (with pgvector).
 #
@@ -117,7 +117,7 @@ services:
         destination: /index.html
     envVars:
       - key: VITE_APP_NAME
-        value: Abhi the Rockstar
+        value: RockAI
       - key: VITE_APP_ENV
         value: production
       # Set to https://<your-backend-service>.onrender.com/api/v1

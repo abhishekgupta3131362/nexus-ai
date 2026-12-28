@@ -128,14 +128,14 @@ export function DashboardPage() {
         <div className="h-16 w-16 overflow-hidden rounded-2xl border border-amber-500/30 bg-black shadow-[0_8px_28px_-8px_rgba(201,109,27,0.45)] p-1">
           <img
             src="/abhi-logo.jpg?v=3"
-            alt="Abhi AI"
+            alt="RockAI"
             className="h-full w-full object-contain scale-[1.45]"
           />
         </div>
 
         <div className="space-y-2.5 max-w-2xl">
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-zinc-900">
-            Welcome to Abhi AI Your AI Copilot Awaits.
+            Welcome to RockAI, Your AI Copilot Awaits.
           </h1>
           <p className="text-xs sm:text-sm text-zinc-500 leading-relaxed max-w-lg mx-auto">
             Discover smarter conversations, automated insights, and grounded RAG knowledge — all in one dashboard. Let&apos;s get you started.
@@ -159,7 +159,7 @@ export function DashboardPage() {
                   void runQuickAsk(prompt);
                 }
               }}
-              placeholder="Ask anything Abhi AI..."
+              placeholder="Ask anything RockAI..."
               className="w-full resize-none bg-transparent text-sm text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
             />
           </div>
@@ -226,7 +226,7 @@ export function DashboardPage() {
           <div className="w-full max-w-2xl omni-card rounded-2xl p-5 sm:p-6 text-left space-y-3">
             <div className="flex items-center justify-between border-b border-stone-100 pb-2.5">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800">
-                <Sparkles className="h-3.5 w-3.5 text-amber-600" /> Abhi AI
+                <Sparkles className="h-3.5 w-3.5 text-amber-600" /> RockAI
               </span>
               <button
                 type="button"

@@ -14,13 +14,13 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
           <div className="h-12 w-12 rounded-2xl overflow-hidden border border-amber-500/30 bg-black shadow-sm shrink-0 p-0.5">
             <img
               src="/abhi-logo.jpg?v=3"
-              alt="Abhi AI"
+              alt="RockAI"
               className="h-full w-full object-contain scale-[1.45]"
             />
           </div>
           <div>
             <p className="text-lg font-bold tracking-tight text-zinc-900 leading-tight">
-              Abhi AI
+              RockAI
             </p>
             <p className="text-xs text-zinc-500">Your AI Copilot • Grounded RAG &amp; Agents</p>
           </div>

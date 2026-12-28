@@ -106,11 +106,11 @@ export function DashboardLayout() {
             type="button"
             onClick={() => navigate('/')}
             className="h-9 w-9 overflow-hidden rounded-xl border border-stone-900/10 shadow-sm bg-black hover:scale-105 transition p-0.5"
-            title="Abhi AI"
+            title="RockAI"
           >
             <img
               src="/abhi-logo.jpg?v=3"
-              alt="Abhi AI"
+              alt="RockAI"
               className="h-full w-full object-contain scale-[1.45]"
             />
           </button>
@@ -179,7 +179,7 @@ export function DashboardLayout() {
         {/* Brand Title */}
         <div className="flex h-14 items-center justify-between px-4 border-b border-transparent">
           <div className="flex items-center gap-2 mx-auto lg:mx-auto">
-            <span className="text-[15px] font-bold tracking-tight text-zinc-900">Abhi AI</span>
+            <span className="text-[15px] font-bold tracking-tight text-zinc-900">RockAI</span>
           </div>
           <button
             type="button"
