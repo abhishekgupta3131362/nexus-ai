@@ -17,6 +17,46 @@ export async function listImageProviders(): Promise<ImageProviderOption[]> {
   return data.data;
 }
 
+export interface GalleryPagination {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+export interface GalleryListResponse {
+  data: GeneratedImagePayload[];
+  pagination: GalleryPagination;
+}
+
+export async function listGalleryImages(params?: {
+  page?: number;
+  limit?: number;
+  search?: string;
+  provider?: Exclude<ImageProviderId, 'auto'> | '';
+  favoritesOnly?: boolean;
+}): Promise<GalleryListResponse> {
+  const { data } = await apiClient.get<GalleryListResponse>('/images', {
+    params: {
+      page: params?.page ?? 1,
+      limit: params?.limit ?? 12,
+      ...(params?.search?.trim() ? { search: params.search.trim() } : {}),
+      ...(params?.provider ? { provider: params.provider } : {}),
+      ...(params?.favoritesOnly ? { favoritesOnly: 'true' } : {}),
+    },
+  });
+  return data;
+}
+
+export async function toggleGalleryFavorite(id: string, isFavorite: boolean): Promise<GeneratedImagePayload> {
+  const { data } = await apiClient.patch<GeneratedImagePayload>(`/images/${id}/favorite`, { isFavorite });
+  return data;
+}
+
+export async function deleteGalleryImage(id: string): Promise<void> {
+  await apiClient.delete(`/images/${id}`);
+}
+
 export async function generateImage(input: {
   prompt: string;
   aspectRatio?: ImageAspectRatio;

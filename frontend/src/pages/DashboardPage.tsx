@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Image as ImageIcon,
   ImagePlus,
@@ -55,6 +55,7 @@ const TEMPLATE_CHATS = [
 
 export function DashboardPage() {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const mediaRef = useRef<HTMLInputElement | null>(null);
   const { setAgentActivity, setTopRagSource } = useUiStore();
@@ -124,6 +125,7 @@ export function DashboardPage() {
         ),
       );
       setAgentActivity({ searching: 'done', retrieving: 'done', generating: 'done' });
+      void qc.invalidateQueries({ queryKey: ['image-gallery'] });
     } catch (err: unknown) {
       const axErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
       const msg = axErr.response?.data?.error?.message || axErr.message || 'Image generation failed.';

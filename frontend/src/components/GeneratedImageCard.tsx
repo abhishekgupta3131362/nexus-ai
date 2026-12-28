@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Check, Copy, Download, Expand, Sparkles, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import type { GeneratedImagePayload } from '@/types/chat';
 
 interface GeneratedImageCardProps {
@@ -72,6 +73,14 @@ export function GeneratedImageCard({ image, dark = false }: GeneratedImageCardPr
             </span>
             <span>{image.width}×{image.height}</span>
             <span>• {(image.latencyMs / 1000).toFixed(1)}s</span>
+            {image.id && (
+              <Link
+                to="/gallery"
+                className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 hover:underline"
+              >
+                Saved to Gallery →
+              </Link>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">

@@ -9,6 +9,7 @@ import {
   FolderOpen,
   History,
   Home,
+  Images,
   LayoutGrid,
   Link2,
   LogOut,
@@ -33,6 +34,7 @@ import { logoutUser } from '@/services/authService';
 
 const WORKSPACE_LINKS = [
   { to: '/knowledge', label: 'Knowledge Base', icon: FolderOpen },
+  { to: '/gallery', label: 'Image Gallery', icon: Images },
   { to: '/agents', label: 'AI Agents', icon: Bot },
   { to: '/plugins', label: 'Plugins', icon: Puzzle },
   { to: '/workflows', label: 'Workflows', icon: Wrench },
@@ -131,6 +133,14 @@ export function DashboardLayout() {
               title="Knowledge Base"
             >
               <FolderOpen className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/gallery')}
+              className="p-2 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+              title="Image Gallery"
+            >
+              <Images className="h-4 w-4" />
             </button>
             <button
               type="button"

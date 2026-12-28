@@ -140,6 +140,7 @@ export function ChatRagPage() {
         ),
       );
       setStatusNote('');
+      void qc.invalidateQueries({ queryKey: ['image-gallery'] });
     } catch (err: unknown) {
       const axErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
       const msg = axErr.response?.data?.error?.message || axErr.message || 'Image generation failed.';

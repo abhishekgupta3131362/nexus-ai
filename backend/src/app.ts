@@ -200,7 +200,7 @@ export function createApp({
     );
     app.use(
       '/api/v1/images',
-      createImagesRouter(auditService, logger, authenticate, requireOrganizationMembership, requirePermission),
+      createImagesRouter(prisma, auditService, logger, authenticate, requireOrganizationMembership, requirePermission),
     );
     app.use(
       '/api/v1/workflows',

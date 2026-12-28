@@ -23,14 +23,18 @@ export interface MessageCitationItem {
 }
 
 export interface GeneratedImagePayload {
+  id?: string;
   imageDataUrl: string;
   mimeType: string;
   provider: string;
   model: string;
   prompt: string;
+  aspectRatio?: string;
   width: number;
   height: number;
   latencyMs: number;
+  isFavorite?: boolean;
+  createdAt?: string;
 }
 
 export interface ChatMessageItem {

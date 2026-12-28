@@ -8,6 +8,7 @@ import { ChatRagPage } from '@/pages/ChatRagPage';
 import { DashboardPage } from '@/pages/DashboardPage';
 import { DocumentsPage } from '@/pages/DocumentsPage';
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
+import { GalleryPage } from '@/pages/GalleryPage';
 import { LoginPage } from '@/pages/LoginPage';
 import { PluginsPage } from '@/pages/PluginsPage';
 import { RegisterPage } from '@/pages/RegisterPage';
@@ -46,6 +47,7 @@ export function App() {
               <Route path="/knowledge" element={<DocumentsPage />} />
             </Route>
             <Route path="/chat" element={<ChatRagPage />} />
+            <Route path="/gallery" element={<GalleryPage />} />
             <Route element={<ProtectedRoute requiredPermission="agent:execute" />}>
               <Route path="/agents" element={<AgentsPage />} />
             </Route>

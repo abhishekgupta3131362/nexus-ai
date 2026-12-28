@@ -36,6 +36,7 @@ model User {
   auditLogs               AuditLog[]
   uploadedDocuments       Document[]               @relation("DocumentUploader")
   conversations           Conversation[]
+  generatedImages         GeneratedImage[]
 
   @@index([isActive])
   @@map("users")
@@ -63,6 +64,7 @@ model Organization {
   workflows      Workflow[]
   wfExecs       WorkflowExecution[]
   conversations Conversation[]
+  generatedImages GeneratedImage[]
 
   @@map("organizations")
 }
@@ -671,4 +673,33 @@ model MessageCitation {
   @@index([messageId])
   @@index([documentId])
   @@map("message_citations")
+}
+
+// =============================================================================
+// Persistent AI Image Gallery (Multi-Tenant Saved Creations)
+// =============================================================================
+
+model GeneratedImage {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  prompt         String   @db.Text
+  aspectRatio    String   @default("1:1") @map("aspect_ratio") @db.VarChar(16)
+  provider       String   @db.VarChar(48)
+  model          String   @db.VarChar(120)
+  mimeType       String   @map("mime_type") @db.VarChar(64)
+  width          Int      @default(1024)
+  height         Int      @default(1024)
+  latencyMs      Int      @default(0) @map("latency_ms")
+  imageDataUrl   String   @map("image_data_url") @db.Text
+  isFavorite     Boolean  @default(false) @map("is_favorite")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, isFavorite, createdAt])
+  @@index([organizationId, userId, createdAt])
+  @@map("generated_images")
 }
