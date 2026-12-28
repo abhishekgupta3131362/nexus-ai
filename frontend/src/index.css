@@ -1,0 +1,54 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: #050814;
+  }
+}
+
+.cosmic-bg {
+  background:
+    radial-gradient(650px circle at 52% 14%, rgba(56, 189, 248, 0.16), transparent 60%),
+    radial-gradient(520px circle at 76% 24%, rgba(168, 85, 247, 0.18), transparent 62%),
+    radial-gradient(480px circle at 18% 80%, rgba(79, 70, 229, 0.14), transparent 65%),
+    #060a18;
+}
+
+.composer-glow {
+  background: linear-gradient(180deg, rgba(13, 19, 43, 0.92), rgba(9, 13, 30, 0.96));
+  border: 1px solid transparent;
+  background-clip: padding-box;
+  position: relative;
+}
+
+.composer-glow::before {
+  content: '';
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 1rem;
+  background: linear-gradient(90deg, #38bdf8, #6366f1, #a855f7, #38bdf8);
+  z-index: -1;
+  opacity: 0.85;
+}
+
+.glass-card {
+  background: linear-gradient(180deg, rgba(15, 22, 48, 0.82), rgba(10, 15, 34, 0.9));
+  border: 1px solid rgba(99, 102, 241, 0.22);
+  backdrop-filter: blur(12px);
+}
+
+.light-mode .cosmic-bg {
+  background:
+    radial-gradient(650px circle at 52% 14%, rgba(56, 189, 248, 0.12), transparent 60%),
+    radial-gradient(520px circle at 76% 24%, rgba(168, 85, 247, 0.12), transparent 62%),
+    #f1f5f9;
+}
+
+.light-mode .glass-card {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(99, 102, 241, 0.22);
+  color: #0f172a;
+}

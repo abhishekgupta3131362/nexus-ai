@@ -1,0 +1,309 @@
+"""Normalized SSE streaming conversational RAG endpoint."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any, AsyncIterator, Dict, List, Literal, Optional
+
+from fastapi import APIRouter, Header, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from app.config.settings import get_settings
+from app.conversation.citation_validator import validate_citations
+from app.conversation.context_manager import format_history_block, maybe_summarize_history
+from app.conversation.query_rewriter import rewrite_follow_up_query
+from app.llm.base import LLMMessage, LLMProviderError
+from app.llm.factory import get_llm_provider, route_model_for_task
+from app.prompts.loader import load_prompt, render_prompt
+from app.rag.service import retrieve_hybrid_chunks
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/internal/v1/chat", tags=["Conversational RAG (Internal)"])
+
+
+class HistoryTurn(BaseModel):
+    role: Literal["USER", "ASSISTANT", "SYSTEM", "TOOL"]
+    content: str
+
+
+class StreamChatRequest(BaseModel):
+    conversationId: str
+    messageId: str
+    organizationId: str
+    query: str = Field(..., min_length=1, max_length=4000)
+    history: List[HistoryTurn] = Field(default_factory=list)
+    summary: str = ""
+    mode: Literal["hybrid", "semantic", "keyword"] = "hybrid"
+    topK: int = Field(default=6, ge=1, le=12)
+    allowGeneralKnowledge: Optional[bool] = None
+    requestId: Optional[str] = None
+
+
+def _sse(event: str, data: Dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _check_secret(x_internal_secret: Optional[str]) -> None:
+    settings = get_settings()
+    if settings.internal_service_secret and x_internal_secret != settings.internal_service_secret:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid internal service secret")
+
+
+async def _stream_conversational_rag(
+    request: Request,
+    payload: StreamChatRequest,
+) -> AsyncIterator[str]:
+    settings = get_settings()
+    started = time.perf_counter()
+    first_token_ms: Optional[int] = None
+    accumulated = ""
+    allow_general = (
+        payload.allowGeneralKnowledge
+        if payload.allowGeneralKnowledge is not None
+        else settings.grounding_allow_general_knowledge
+    )
+
+    yield _sse(
+        "message_started",
+        {
+            "conversationId": payload.conversationId,
+            "messageId": payload.messageId,
+            "mode": payload.mode,
+        },
+    )
+
+    try:
+        provider = get_llm_provider()
+    except LLMProviderError as exc:
+        yield _sse("error", {"code": "LLM_NOT_CONFIGURED", "message": exc.message})
+        return
+
+    history_dicts = [t.model_dump() for t in payload.history]
+    rewritten_query = await rewrite_follow_up_query(
+        provider=provider,
+        latest_query=payload.query,
+        history=history_dicts,
+        summary=payload.summary,
+    )
+
+    # 1. Retrieval phase (reuses Phase 5 pgvector HNSW + FTS GIN RRF)
+    yield _sse(
+        "retrieval_started",
+        {
+            "conversationId": payload.conversationId,
+            "messageId": payload.messageId,
+            "rewrittenQuery": rewritten_query,
+        },
+    )
+    ret_start = time.perf_counter()
+    try:
+        chunks, total_chunks = retrieve_hybrid_chunks(
+            organization_id=payload.organizationId,
+            query=rewritten_query,
+            mode=payload.mode,
+            top_k=payload.topK,
+        )
+    except Exception as exc:
+        logger.exception("Retrieval failed req=%s org=%s", payload.requestId, payload.organizationId)
+        yield _sse("error", {"code": "RETRIEVAL_FAILED", "message": f"Knowledge retrieval error: {exc}"})
+        return
+
+    retrieval_ms = int((time.perf_counter() - ret_start) * 1000)
+    evidence_status = "sufficient" if chunks else "insufficient"
+
+    yield _sse(
+        "retrieval_completed",
+        {
+            "conversationId": payload.conversationId,
+            "messageId": payload.messageId,
+            "retrievedCount": len(chunks),
+            "totalChunksIndexed": total_chunks,
+            "retrievalMs": retrieval_ms,
+            "evidenceStatus": evidence_status,
+            "rewrittenQuery": rewritten_query,
+        },
+    )
+
+    # 2. Grounding guard when zero documents match and general knowledge is disallowed
+    if not chunks and not allow_general:
+        fallback = "I couldn't find sufficient information about that in the available documents."
+        yield _sse("token", {"conversationId": payload.conversationId, "messageId": payload.messageId, "delta": fallback})
+        yield _sse(
+            "message_completed",
+            {
+                "conversationId": payload.conversationId,
+                "messageId": payload.messageId,
+                "content": fallback,
+                "citations": [],
+                "rewrittenQuery": rewritten_query,
+                "evidenceStatus": "insufficient",
+                "provider": provider.provider_name,
+                "model": route_model_for_task(provider, "chat"),
+                "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0},
+                "latencyMs": int((time.perf_counter() - started) * 1000),
+                "firstTokenMs": int((time.perf_counter() - started) * 1000),
+            },
+        )
+        return
+
+    # 3. Prompt construction with explicit untrusted-context delimiters
+    if chunks:
+        sources_block = "\n\n".join(
+            f'<source id="{idx}" doc="{c["document_title"]}" page="{c["page_number"]}"'
+            + (f' section="{c["section_title"]}"' if c.get("section_title") else "")
+            + f'>\n{c["content"]}\n</source>'
+            for idx, c in enumerate(chunks, start=1)
+        )
+        if allow_general:
+            grounding_policy = (
+                "HYBRID MODE: Check whether the <source> passages actually answer the user's question. "
+                "If they do, ground your answer in them and cite inline as [1], [2], etc. "
+                "If they do NOT directly answer the question (for example, they only mention related words in a list/syllabus), "
+                "ignore the unrelated passages, do NOT cite them, and answer the user's question directly and clearly using your general knowledge "
+                "(adding one short line at the end: '*Note: Answered from general knowledge — not directly covered in your uploaded documents.*')."
+            )
+        else:
+            grounding_policy = (
+                "STRICT DOCUMENT MODE: Answer using ONLY the provided <source> passages and cite every document-supported claim inline as [1], [2], etc. "
+                "If the sources do not contain the answer, say you couldn't find sufficient information in the uploaded documents."
+            )
+    else:
+        sources_block = "(No matching organization documents retrieved.)"
+        grounding_policy = (
+            "No matching organization documents were found. Answer directly and clearly using general knowledge, "
+            "noting briefly that the answer is not sourced from uploaded documents."
+        )
+
+    system_prompt = load_prompt("system/rag_assistant.txt") + "\n\n" + load_prompt("safety/document_injection.txt")
+    user_prompt = render_prompt(
+        "generation/grounded_answer.txt",
+        summary=payload.summary.strip() or "(none)",
+        history=format_history_block(history_dicts, max_turns=8, max_chars=4000),
+        sources=sources_block,
+        grounding_policy=grounding_policy,
+        question=payload.query,
+    )
+
+    chat_model = route_model_for_task(provider, "chat")
+    usage_dict = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+
+    # 4. Real token-by-token streaming with disconnect check
+    try:
+        async for chunk in provider.stream(
+            messages=[
+                LLMMessage(role="system", content=system_prompt),
+                LLMMessage(role="user", content=user_prompt),
+            ],
+            model=chat_model,
+            temperature=settings.llm_temperature,
+            max_tokens=settings.llm_max_tokens,
+        ):
+            if await request.is_disconnected():
+                logger.info("Client disconnected mid-stream msg=%s", payload.messageId)
+                return
+
+            if chunk.delta:
+                if first_token_ms is None:
+                    first_token_ms = int((time.perf_counter() - started) * 1000)
+                accumulated += chunk.delta
+                yield _sse(
+                    "token",
+                    {
+                        "conversationId": payload.conversationId,
+                        "messageId": payload.messageId,
+                        "delta": chunk.delta,
+                    },
+                )
+            if chunk.done and chunk.usage:
+                usage_dict = {
+                    "inputTokens": chunk.usage.input_tokens,
+                    "outputTokens": chunk.usage.output_tokens,
+                    "totalTokens": chunk.usage.total_tokens,
+                }
+    except LLMProviderError as exc:
+        yield _sse("error", {"code": "LLM_STREAM_ERROR", "message": exc.message})
+        return
+
+    # 5. Validate citations strictly against real retrieved chunks belonging to caller's org
+    validated_citations = validate_citations(
+        answer_text=accumulated,
+        retrieved_chunks=chunks,
+        authorized_org_id=payload.organizationId,
+    )
+    for cite in validated_citations:
+        yield _sse(
+            "citation",
+            {
+                "conversationId": payload.conversationId,
+                "messageId": payload.messageId,
+                "citation": cite,
+            },
+        )
+
+    # 6. Do not block SSE completion with rolling summarization on short/medium threads
+    updated_summary = None
+    if len(history_dicts) >= 16:
+        updated_summary = await maybe_summarize_history(
+            provider=provider,
+            existing_summary=payload.summary,
+            history=history_dicts + [
+                {"role": "USER", "content": payload.query},
+                {"role": "ASSISTANT", "content": accumulated},
+            ],
+            summarize_threshold=16,
+        )
+
+    total_ms = int((time.perf_counter() - started) * 1000)
+    logger.info(
+        "Stream completed req=%s conv=%s msg=%s org=%s provider=%s model=%s retrieval_ms=%s first_token_ms=%s total_ms=%s citations=%s tokens=%s",
+        payload.requestId,
+        payload.conversationId,
+        payload.messageId,
+        payload.organizationId,
+        provider.provider_name,
+        chat_model,
+        retrieval_ms,
+        first_token_ms,
+        total_ms,
+        len(validated_citations),
+        usage_dict["totalTokens"],
+    )
+
+    yield _sse(
+        "message_completed",
+        {
+            "conversationId": payload.conversationId,
+            "messageId": payload.messageId,
+            "content": accumulated,
+            "citations": validated_citations,
+            "rewrittenQuery": rewritten_query,
+            "evidenceStatus": evidence_status,
+            "updatedSummary": updated_summary,
+            "provider": provider.provider_name,
+            "model": chat_model,
+            "usage": usage_dict,
+            "latencyMs": total_ms,
+            "firstTokenMs": first_token_ms or total_ms,
+        },
+    )
+
+
+@router.post("/stream")
+async def stream_chat_endpoint(
+    request: Request,
+    payload: StreamChatRequest,
+    x_internal_secret: Optional[str] = Header(default=None),
+):
+    _check_secret(x_internal_secret)
+    return StreamingResponse(
+        _stream_conversational_rag(request, payload),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

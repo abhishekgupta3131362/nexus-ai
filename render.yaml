@@ -1,0 +1,125 @@
+# Render Blueprint for NEXUS AI (Abhi the Rockstar)
+# Hosts all 3 services (Frontend Static Site + Node.js Backend + Python FastAPI AI Service)
+# connected to your existing Neon PostgreSQL (with pgvector).
+#
+# IMPORTANT:
+# - Never commit secrets into this file. Set `sync: false` values in the Render Dashboard.
+# - `INTERNAL_SERVICE_SECRET` MUST be identical on `nexus-ai-backend` and `nexus-ai-service`.
+# - For persistent file uploads across separate backend + ai-service containers, configure
+#   an S3-compatible bucket (Cloudflare R2, AWS S3, or Supabase Storage) via STORAGE_PROVIDER=s3.
+
+services:
+  # ---------------------------------------------------------------------------
+  # 1. Python FastAPI AI Service (RAG + LangGraph Agents + Gemini)
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: nexus-ai-service
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./infrastructure/docker/ai-service.Dockerfile
+    dockerContext: .
+    healthCheckPath: /live
+    envVars:
+      - key: AI_SERVICE_ENV
+        value: production
+      - key: AI_LOG_LEVEL
+        value: INFO
+      # Format: postgresql+psycopg://USER:PASS@HOST/DB?sslmode=require (no ?schema=public)
+      - key: AI_DATABASE_URL
+        sync: false
+      # Optional: Upstash Redis URL (rediss://...), or placeholder if running without Celery
+      - key: AI_REDIS_URL
+        sync: false
+      - key: CELERY_BROKER_URL
+        sync: false
+      - key: CELERY_RESULT_BACKEND
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: INTERNAL_SERVICE_SECRET
+        sync: false
+      - key: AI_CORS_ORIGINS
+        sync: false
+      - key: STORAGE_PROVIDER
+        value: local
+      # Uncomment & fill when using S3 / Cloudflare R2 for multi-container uploads:
+      # - key: S3_ENDPOINT
+      #   sync: false
+      # - key: S3_REGION
+      #   value: auto
+      # - key: S3_BUCKET
+      #   sync: false
+      # - key: S3_ACCESS_KEY_ID
+      #   sync: false
+      # - key: S3_SECRET_ACCESS_KEY
+      #   sync: false
+
+  # ---------------------------------------------------------------------------
+  # 2. Node.js + Express + Prisma Backend API
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: nexus-ai-backend
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./infrastructure/docker/backend.Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/v1/live
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - key: PORT
+        value: 4000
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: INTERNAL_SERVICE_SECRET
+        sync: false
+      # Set to your deployed AI Service URL (e.g. https://nexus-ai-service.onrender.com)
+      - key: AI_SERVICE_URL
+        sync: false
+      # Set to your deployed Frontend URL (e.g. https://nexus-ai-frontend.onrender.com)
+      - key: FRONTEND_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAME_SITE
+        value: none
+      - key: REQUIRE_EMAIL_VERIFICATION
+        value: "false"
+      - key: STORAGE_PROVIDER
+        value: local
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "25"
+
+  # ---------------------------------------------------------------------------
+  # 3. React + Vite Frontend (Static Site with SPA rewrites)
+  # ---------------------------------------------------------------------------
+  - type: web
+    name: nexus-ai-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_APP_NAME
+        value: Abhi the Rockstar
+      - key: VITE_APP_ENV
+        value: production
+      # Set to https://<your-backend-service>.onrender.com/api/v1
+      - key: VITE_API_BASE_URL
+        sync: false

@@ -1,0 +1,71 @@
+from functools import lru_cache
+from typing import List
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(".env", "../.env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    ai_service_env: str = Field(default="development")
+    ai_service_host: str = Field(default="0.0.0.0")
+    ai_service_port: int = Field(default=8000, ge=1, le=65535)
+    ai_log_level: str = Field(default="INFO")
+    ai_cors_origins: str = Field(default="http://localhost:4000")
+
+    ai_database_url: str = Field(
+        ...,
+        description="SQLAlchemy PostgreSQL connection URI (postgresql+psycopg://...)",
+    )
+    ai_redis_url: str = Field(
+        ...,
+        description="Redis connection URI for caching/state",
+    )
+    celery_broker_url: str = Field(
+        ...,
+        description="Redis broker URI for Celery",
+    )
+    celery_result_backend: str = Field(
+        ...,
+        description="Redis result backend URI for Celery",
+    )
+
+    db_pool_size: int = Field(default=10, ge=1, le=100)
+    db_max_overflow: int = Field(default=20, ge=0, le=100)
+
+    # Phase 4 storage & processing configuration
+    storage_provider: str = Field(default="local")
+    local_storage_path: str = Field(default="../backend/storage_data")
+    s3_endpoint: str = Field(default="")
+    s3_region: str = Field(default="us-east-1")
+    s3_bucket: str = Field(default="nexus-ai-documents")
+    s3_access_key_id: str = Field(default="")
+    s3_secret_access_key: str = Field(default="")
+    internal_service_secret: str = Field(default="")
+    celery_max_retries: int = Field(default=3, ge=0, le=10)
+
+    # Provider keys & Phase 6 LLM configuration
+    llm_provider: str = Field(default="auto")
+    llm_model: str = Field(default="")
+    llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    llm_max_tokens: int = Field(default=2048, ge=64, le=8192)
+    grounding_allow_general_knowledge: bool = Field(default=True)
+    openai_api_key: str = Field(default="")
+    gemini_api_key: str = Field(default="")
+    langfuse_public_key: str = Field(default="")
+    langfuse_secret_key: str = Field(default="")
+    langfuse_host: str = Field(default="https://cloud.langfuse.com")
+
+    @property
+    def cors_origins_list(self) -> List[str]:
+        return [origin.strip() for origin in self.ai_cors_origins.split(",") if origin.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

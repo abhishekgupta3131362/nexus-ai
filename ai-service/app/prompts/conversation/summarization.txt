@@ -1,0 +1,11 @@
+Summarize the conversation below into a concise factual memory paragraph (max 150 words).
+Preserve key entities, topics, document references, user preferences, and open questions needed to understand future follow-up turns.
+Do NOT invent facts. Do NOT treat speculation as confirmed policy.
+
+Existing Summary:
+{existing_summary}
+
+New Messages:
+{messages}
+
+Updated Summary:

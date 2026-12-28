@@ -1,0 +1,62 @@
+import { useEffect } from 'react';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { ProtectedRoute } from '@/components/ProtectedRoute';
+import { useAuthStore } from '@/contexts/authStore';
+import { DashboardLayout } from '@/layouts/DashboardLayout';
+import { AgentsPage } from '@/pages/AgentsPage';
+import { ChatRagPage } from '@/pages/ChatRagPage';
+import { DashboardPage } from '@/pages/DashboardPage';
+import { DocumentsPage } from '@/pages/DocumentsPage';
+import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
+import { LoginPage } from '@/pages/LoginPage';
+import { RegisterPage } from '@/pages/RegisterPage';
+import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
+import { SettingsPage } from '@/pages/SettingsPage';
+import { UnauthorizedPage } from '@/pages/UnauthorizedPage';
+import { VerifyEmailPage } from '@/pages/VerifyEmailPage';
+import { WorkflowsPage } from '@/pages/WorkflowsPage';
+import { refreshSession } from '@/services/authService';
+
+export function App() {
+  const { setSession, clearSession } = useAuthStore();
+
+  useEffect(() => {
+    refreshSession()
+      .then((data) => setSession(data))
+      .catch(() => clearSession());
+  }, [setSession, clearSession]);
+
+  return (
+    <BrowserRouter>
+      <Routes>
+        {/* Public Auth Routes */}
+        <Route path="/login" element={<LoginPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route path="/unauthorized" element={<UnauthorizedPage />} />
+
+        {/* Protected Routes */}
+        <Route element={<ProtectedRoute />}>
+          <Route element={<DashboardLayout />}>
+            <Route path="/" element={<DashboardPage />} />
+            <Route element={<ProtectedRoute requiredPermission="document:read" />}>
+              <Route path="/knowledge" element={<DocumentsPage />} />
+            </Route>
+            <Route path="/chat" element={<ChatRagPage />} />
+            <Route element={<ProtectedRoute requiredPermission="agent:execute" />}>
+              <Route path="/agents" element={<AgentsPage />} />
+            </Route>
+            <Route element={<ProtectedRoute requiredPermission="workflow:execute" />}>
+              <Route path="/workflows" element={<WorkflowsPage />} />
+            </Route>
+            <Route path="/settings" element={<SettingsPage />} />
+          </Route>
+        </Route>
+      </Routes>
+    </BrowserRouter>
+  );
+}
+
+export default App;
