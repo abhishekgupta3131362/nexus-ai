@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -16,13 +17,15 @@ from app.config.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-ImageProviderId = Literal["auto", "openai", "gemini", "huggingface", "pollinations"]
+ImageProviderId = Literal["auto", "cloudflare", "openai", "gemini", "huggingface", "pollinations"]
 AspectRatio = Literal["1:1", "16:9", "9:16", "4:3", "3:4"]
 
+DEFAULT_CF_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
 DEFAULT_OPENAI_IMAGE_MODELS = ("gpt-image-1", "dall-e-3")
 DEFAULT_GEMINI_IMAGE_MODELS = ("gemini-2.5-flash-image", "gemini-3.1-flash-lite-image")
 DEFAULT_HF_IMAGE_MODEL = "black-forest-labs/FLUX.1-schnell"
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
+_CF_ACCOUNT_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 
 ASPECT_DIMENSIONS: Dict[str, Tuple[int, int]] = {
     "1:1": (1024, 1024),
@@ -96,15 +99,30 @@ def _resolve_dimensions(aspect_ratio: str) -> Tuple[int, int]:
     return ASPECT_DIMENSIONS.get(aspect_ratio, ASPECT_DIMENSIONS["1:1"])
 
 
+def _resolve_cf_creds(settings: Settings) -> Tuple[str, str]:
+    account_id = (getattr(settings, "cloudflare_account_id", "") or getattr(settings, "cf_account_id", "") or "").strip()
+    token = (getattr(settings, "cloudflare_api_token", "") or getattr(settings, "cf_api_token", "") or "").strip()
+    return account_id, token
+
+
 def list_image_providers() -> List[Dict[str, Any]]:
     """Returns safe metadata (no keys!) describing image generation providers."""
     settings = get_settings()
+    cf_acc, cf_tok = _resolve_cf_creds(settings)
+    has_cf = bool(cf_acc and cf_tok)
     has_openai = bool((settings.openai_api_key or "").strip())
     has_gemini = bool((settings.gemini_api_key or "").strip())
     has_hf = bool((settings.hf_token or "").strip())
     has_polli_key = bool((settings.pollinations_api_key or "").strip())
 
     return [
+        {
+            "id": "cloudflare",
+            "label": "Cloudflare • FLUX.1 Schnell (Free Daily)",
+            "model": DEFAULT_CF_IMAGE_MODEL,
+            "available": has_cf,
+            "note": "Ready (10,000 free neurons/day)" if has_cf else "Set CLOUDFLARE_ACCOUNT_ID & CLOUDFLARE_API_TOKEN (free, no card)",
+        },
         {
             "id": "pollinations",
             "label": "Pollinations (Free)" if not has_polli_key else "Pollinations Pro",
@@ -117,7 +135,7 @@ def list_image_providers() -> List[Dict[str, Any]]:
             "label": "Hugging Face • FLUX.1 Schnell",
             "model": DEFAULT_HF_IMAGE_MODEL,
             "available": has_hf,
-            "note": "Set HF_TOKEN for fast FLUX generation" if not has_hf else "Ready",
+            "note": "Requires HF_TOKEN with credits" if not has_hf else "Ready",
         },
         {
             "id": "openai",
@@ -138,11 +156,15 @@ def list_image_providers() -> List[Dict[str, Any]]:
 
 def _build_provider_order(preferred: Optional[str], settings: Settings) -> List[str]:
     choice = (preferred or settings.image_provider or "auto").lower().strip()
-    if choice in ("openai", "gemini", "huggingface", "pollinations"):
+    if choice in ("cloudflare", "openai", "gemini", "huggingface", "pollinations"):
         return [choice]
 
-    # Auto order: fast keyed open-weights (HF), paid high-quality (OpenAI, Gemini), then zero-key free fallback (Pollinations).
+    # Auto order: Cloudflare Workers AI (free daily 10k neurons, fast, immune to shared IP limits),
+    # then Hugging Face, OpenAI, Gemini, then zero-key free Pollinations fallback.
     order: List[str] = []
+    cf_acc, cf_tok = _resolve_cf_creds(settings)
+    if cf_acc and cf_tok:
+        order.append("cloudflare")
     if (settings.hf_token or "").strip():
         order.append("huggingface")
     if (settings.openai_api_key or "").strip():
@@ -151,6 +173,75 @@ def _build_provider_order(preferred: Optional[str], settings: Settings) -> List[
         order.append("gemini")
     order.append("pollinations")
     return order
+
+
+async def _generate_cloudflare(
+    prompt: str,
+    aspect_ratio: str,
+    settings: Settings,
+    requested_model: Optional[str] = None,
+) -> GeneratedImage:
+    account_id, token = _resolve_cf_creds(settings)
+    if not account_id or not token:
+        raise ImageGenerationError(
+            "cloudflare",
+            "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are not configured.",
+            status_code=400,
+        )
+    if not _CF_ACCOUNT_RE.match(account_id):
+        raise ImageGenerationError("cloudflare", "Invalid CLOUDFLARE_ACCOUNT_ID format.", status_code=400)
+
+    width, height = _resolve_dimensions(aspect_ratio)
+    model_name = (
+        requested_model
+        if requested_model and requested_model.startswith("@cf/")
+        else DEFAULT_CF_IMAGE_MODEL
+    )
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model_name}"
+    started = time.perf_counter()
+
+    async with httpx.AsyncClient(timeout=55.0) as client:
+        resp = await client.post(
+            url,
+            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            json={"prompt": prompt, "steps": 4},
+        )
+
+    if resp.status_code != 200:
+        raise ImageGenerationError(
+            "cloudflare",
+            f"HTTP {resp.status_code}: {resp.text.replace(chr(10), ' ')[:160]}",
+            status_code=502,
+        )
+
+    ct = (resp.headers.get("content-type") or "").lower()
+    raw: bytes
+    if "application/json" in ct:
+        payload = resp.json()
+        b64_img = (payload.get("result") or {}).get("image") if isinstance(payload, dict) else None
+        if not b64_img:
+            raise ImageGenerationError("cloudflare", "Cloudflare returned JSON without image data.")
+        if isinstance(b64_img, str) and "," in b64_img and b64_img.startswith("data:"):
+            b64_img = b64_img.split(",", 1)[1]
+        raw = base64.b64decode(b64_img)
+        mime = _detect_image_mime(raw, "image/jpeg")
+    else:
+        raw = resp.content
+        mime = _detect_image_mime(raw, ct)
+
+    if not mime:
+        raise ImageGenerationError("cloudflare", "Cloudflare returned invalid image bytes.")
+
+    return GeneratedImage(
+        image_data_url=_to_data_url(raw, mime),
+        mime_type=mime,
+        provider="cloudflare",
+        model=model_name,
+        prompt=prompt,
+        width=width,
+        height=height,
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
 
 
 async def _generate_openai(
@@ -383,7 +474,7 @@ async def _generate_pollinations(
                     errors.append(f"{host_label}: returned non-image body")
                 elif resp.status_code == 402:
                     errors.append(
-                        f"{host_label}: free rate limit reached (~1 image / 45s per network). Wait a moment or add HF_TOKEN / POLLINATIONS_API_KEY."
+                        f"{host_label}: free limit reached (~1 image / 45s per network). Add free Cloudflare Workers AI (CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN) for 10,000 free neurons/day."
                     )
                 elif resp.status_code == 401:
                     errors.append(f"{host_label}: API key required or invalid (set POLLINATIONS_API_KEY).")
@@ -416,6 +507,8 @@ async def generate_image(
 
     for pid in order:
         try:
+            if pid == "cloudflare":
+                return await _generate_cloudflare(clean_prompt, safe_ratio, settings, requested_model)
             if pid == "openai":
                 return await _generate_openai(clean_prompt, safe_ratio, settings, requested_model)
             if pid == "gemini":

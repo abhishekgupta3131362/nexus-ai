@@ -247,6 +247,7 @@ export function GalleryPage() {
           className="rounded-xl border border-[#eceae6] bg-white px-3 py-2 text-xs font-medium text-zinc-700"
         >
           <option value="">All Providers</option>
+          <option value="cloudflare">Cloudflare</option>
           <option value="pollinations">Pollinations</option>
           <option value="huggingface">Hugging Face</option>
           <option value="openai">OpenAI</option>

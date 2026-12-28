@@ -10,15 +10,34 @@ import type { AuditService } from '../services/audit.service.js';
 const generateImageSchema = z.object({
   prompt: z.string().trim().min(1, 'Prompt is required').max(1500, 'Prompt is too long'),
   aspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).default('1:1'),
-  provider: z.enum(['auto', 'openai', 'gemini', 'huggingface', 'pollinations']).default('auto'),
+  provider: z.enum(['auto', 'cloudflare', 'openai', 'gemini', 'huggingface', 'pollinations']).default('auto'),
   model: z.string().trim().max(120).optional(),
+});
+
+const saveImageSchema = z.object({
+  prompt: z.string().trim().min(1).max(1500),
+  aspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).default('1:1'),
+  provider: z.enum(['cloudflare', 'openai', 'gemini', 'huggingface', 'pollinations']),
+  model: z.string().trim().min(1).max(120),
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+  width: z.coerce.number().int().min(64).max(4096),
+  height: z.coerce.number().int().min(64).max(4096),
+  latencyMs: z.coerce.number().int().min(0).max(300000).default(0),
+  imageDataUrl: z
+    .string()
+    .min(32)
+    .max(12_000_000)
+    .refine(
+      (v) => /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(v),
+      'imageDataUrl must be a valid base64 PNG/JPEG/WEBP data URL',
+    ),
 });
 
 const listGalleryQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(24).default(12),
   search: z.string().trim().max(200).optional(),
-  provider: z.enum(['openai', 'gemini', 'huggingface', 'pollinations']).optional(),
+  provider: z.enum(['cloudflare', 'openai', 'gemini', 'huggingface', 'pollinations']).optional(),
   favoritesOnly: z
     .string()
     .optional()
@@ -219,6 +238,46 @@ export function createImagesRouter(
         'Image generation upstream call failed',
       );
       next(new AppError(502, 'IMAGE_GEN_UNAVAILABLE', 'Image generation service is unreachable or timed out.'));
+    }
+  });
+
+  // Save a client-fetched fallback image (e.g. browser-direct Pollinations on user IP) into Gallery
+  router.post('/save', imageGenLimiter, requirePermission('document:read'), async (req, res, next) => {
+    try {
+      const parsed = saveImageSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return next(new AppError(400, 'VALIDATION_ERROR', 'Invalid image save payload', parsed.error.flatten()));
+      }
+      const orgId = req.auth!.organizationId!;
+      const userId = req.auth!.userId;
+      const saved = await prisma.generatedImage.create({
+        data: {
+          organizationId: orgId,
+          userId,
+          prompt: parsed.data.prompt,
+          aspectRatio: parsed.data.aspectRatio,
+          provider: parsed.data.provider,
+          model: parsed.data.model,
+          mimeType: parsed.data.mimeType,
+          width: parsed.data.width,
+          height: parsed.data.height,
+          latencyMs: parsed.data.latencyMs,
+          imageDataUrl: parsed.data.imageDataUrl,
+        },
+      });
+      await auditService.log({
+        userId,
+        organizationId: orgId,
+        action: 'image:generate',
+        resource: `image:${saved.id}:${parsed.data.provider}:${parsed.data.model}`,
+        meta: {
+          ipAddress: req.ip ?? null,
+          userAgent: req.get('user-agent') ?? null,
+        },
+      });
+      res.status(201).json(saved);
+    } catch (err) {
+      next(err);
     }
   });
 

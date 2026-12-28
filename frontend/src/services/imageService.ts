@@ -1,8 +1,80 @@
 import { apiClient } from '@/services/apiClient';
 import type { GeneratedImagePayload } from '@/types/chat';
 
-export type ImageProviderId = 'auto' | 'openai' | 'gemini' | 'huggingface' | 'pollinations';
+export type ImageProviderId = 'auto' | 'cloudflare' | 'openai' | 'gemini' | 'huggingface' | 'pollinations';
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
+
+const ASPECT_DIMS: Record<ImageAspectRatio, [number, number]> = {
+  '1:1': [1024, 1024],
+  '16:9': [1024, 576],
+  '9:16': [576, 1024],
+  '4:3': [1024, 768],
+  '3:4': [768, 1024],
+};
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error('Failed to read image data'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function tryBrowserDirectPollinations(
+  prompt: string,
+  aspectRatio: ImageAspectRatio,
+): Promise<GeneratedImagePayload> {
+  const [width, height] = ASPECT_DIMS[aspectRatio] ?? [1024, 1024];
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.trim())}?width=${width}&height=${height}&nologo=true`;
+  const started = performance.now();
+  const resp = await fetch(url, { method: 'GET', mode: 'cors' });
+  const ct = (resp.headers.get('content-type') || '').toLowerCase();
+  if (!resp.ok || !ct.startsWith('image/')) {
+    throw new Error(
+      resp.status === 402
+        ? 'Pollinations free rate limit reached (~1 image / 45s).'
+        : `Pollinations returned HTTP ${resp.status}`,
+    );
+  }
+  const blob = await resp.blob();
+  const mimeType: 'image/png' | 'image/jpeg' | 'image/webp' = ct.includes('png')
+    ? 'image/png'
+    : ct.includes('webp')
+      ? 'image/webp'
+      : 'image/jpeg';
+  const rawDataUrl = await blobToDataUrl(blob);
+  const imageDataUrl = rawDataUrl.replace(/^data:[^;]+;base64,/, `data:${mimeType};base64,`);
+  const latencyMs = Math.round(performance.now() - started);
+
+  // Persist into Neon PostgreSQL Gallery so browser-generated images stay saved too
+  try {
+    const { data: saved } = await apiClient.post<GeneratedImagePayload>('/images/save', {
+      prompt,
+      aspectRatio,
+      provider: 'pollinations',
+      model: 'image.pollinations.ai (direct)',
+      mimeType,
+      width,
+      height,
+      latencyMs,
+      imageDataUrl,
+    });
+    return saved;
+  } catch {
+    return {
+      imageDataUrl,
+      mimeType,
+      provider: 'pollinations',
+      model: 'image.pollinations.ai (direct)',
+      prompt,
+      aspectRatio,
+      width,
+      height,
+      latencyMs,
+    };
+  }
+}
 
 export interface ImageProviderOption {
   id: Exclude<ImageProviderId, 'auto'>;
@@ -63,17 +135,32 @@ export async function generateImage(input: {
   provider?: ImageProviderId;
   model?: string;
 }): Promise<GeneratedImagePayload> {
-  const { data } = await apiClient.post<GeneratedImagePayload>(
-    '/images/generate',
-    {
-      prompt: input.prompt,
-      aspectRatio: input.aspectRatio ?? '1:1',
-      provider: input.provider ?? 'auto',
-      ...(input.model ? { model: input.model } : {}),
-    },
-    { timeout: 68_000 },
-  );
-  return data;
+  const aspectRatio = input.aspectRatio ?? '1:1';
+  const provider = input.provider ?? 'auto';
+  try {
+    const { data } = await apiClient.post<GeneratedImagePayload>(
+      '/images/generate',
+      {
+        prompt: input.prompt,
+        aspectRatio,
+        provider,
+        ...(input.model ? { model: input.model } : {}),
+      },
+      { timeout: 68_000 },
+    );
+    return data;
+  } catch (err) {
+    // Render's shared cloud IP frequently hits Pollinations' per-IP 45s limit.
+    // Retry once directly from the user's browser IP and persist into Gallery.
+    if (provider === 'auto' || provider === 'pollinations') {
+      try {
+        return await tryBrowserDirectPollinations(input.prompt, aspectRatio);
+      } catch {
+        throw err;
+      }
+    }
+    throw err;
+  }
 }
 
 const NON_IMAGE_DRAW_WORDS = /\b(conclusions?|attention|parallels?|comparison|comparisons|distinction|line|interest|salary|money|breath)\b/i;

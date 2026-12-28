@@ -42,13 +42,17 @@ def test_list_image_providers_never_leaks_keys(monkeypatch):
     assert "secret-gemini-value" not in serialized
     assert "secret-hf-value" not in serialized
     ids = {p["id"] for p in providers}
-    assert {"pollinations", "huggingface", "openai", "gemini"} == ids
+    assert {"cloudflare", "pollinations", "huggingface", "openai", "gemini"} == ids
     get_settings.cache_clear()
 
 
 def test_provider_order_respects_configured_keys():
     s = MagicMock()
     s.image_provider = "auto"
+    s.cloudflare_account_id = ""
+    s.cloudflare_api_token = ""
+    s.cf_account_id = ""
+    s.cf_api_token = ""
     s.hf_token = ""
     s.openai_api_key = "sk-test"
     s.gemini_api_key = "gm-test"
@@ -56,6 +60,9 @@ def test_provider_order_respects_configured_keys():
     assert _build_provider_order("gemini", s) == ["gemini"]
     s.hf_token = "hf-test"
     assert _build_provider_order("auto", s) == ["huggingface", "openai", "gemini", "pollinations"]
+    s.cloudflare_account_id = "abcdef1234567890"
+    s.cloudflare_api_token = "cf-secret"
+    assert _build_provider_order("auto", s) == ["cloudflare", "huggingface", "openai", "gemini", "pollinations"]
 
 
 @pytest.mark.asyncio
@@ -63,6 +70,10 @@ async def test_generate_image_falls_back_to_pollinations_on_gemini_429():
     fake_settings = MagicMock()
     fake_settings.image_provider = "auto"
     fake_settings.image_model = ""
+    fake_settings.cloudflare_account_id = ""
+    fake_settings.cloudflare_api_token = ""
+    fake_settings.cf_account_id = ""
+    fake_settings.cf_api_token = ""
     fake_settings.hf_token = ""
     fake_settings.openai_api_key = ""
     fake_settings.gemini_api_key = "gm-test"
@@ -108,6 +119,10 @@ async def test_generate_image_reports_per_provider_errors_when_all_fail():
     fake_settings = MagicMock()
     fake_settings.image_provider = "auto"
     fake_settings.image_model = ""
+    fake_settings.cloudflare_account_id = ""
+    fake_settings.cloudflare_api_token = ""
+    fake_settings.cf_account_id = ""
+    fake_settings.cf_api_token = ""
     fake_settings.hf_token = ""
     fake_settings.openai_api_key = ""
     fake_settings.gemini_api_key = "gm-test"
@@ -138,6 +153,10 @@ async def test_pollinations_sanitizes_binary_error_and_skips_keyed_host_without_
     fake_settings = MagicMock()
     fake_settings.image_provider = "pollinations"
     fake_settings.image_model = ""
+    fake_settings.cloudflare_account_id = ""
+    fake_settings.cloudflare_api_token = ""
+    fake_settings.cf_account_id = ""
+    fake_settings.cf_api_token = ""
     fake_settings.hf_token = ""
     fake_settings.openai_api_key = ""
     fake_settings.gemini_api_key = ""
@@ -168,6 +187,42 @@ async def test_pollinations_sanitizes_binary_error_and_skips_keyed_host_without_
     assert "temporary upstream error" in exc.value.message
 
 
+@pytest.mark.asyncio
+async def test_cloudflare_generates_valid_base64_image():
+    fake_settings = MagicMock()
+    fake_settings.image_provider = "cloudflare"
+    fake_settings.image_model = ""
+    fake_settings.cloudflare_account_id = "abcdef1234567890"
+    fake_settings.cloudflare_api_token = "cf-secret-token"
+    fake_settings.cf_account_id = ""
+    fake_settings.cf_api_token = ""
+    fake_settings.hf_token = ""
+    fake_settings.openai_api_key = ""
+    fake_settings.gemini_api_key = ""
+    fake_settings.pollinations_api_key = ""
+
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.headers = {"content-type": "application/json"}
+    fake_resp.json.return_value = {"success": True, "result": {"image": base64.b64encode(FAKE_JPEG).decode("ascii")}}
+
+    mock_client = AsyncMock()
+    mock_client.post.return_value = fake_resp
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    with (
+        patch("app.services.image_gen.get_settings", return_value=fake_settings),
+        patch("app.services.image_gen.httpx.AsyncClient", return_value=mock_client),
+    ):
+        img = await generate_image("a neon city", aspect_ratio="1:1")
+
+    assert img.provider == "cloudflare"
+    assert img.model == "@cf/black-forest-labs/flux-1-schnell"
+    assert img.mime_type == "image/jpeg"
+    assert img.image_data_url.startswith("data:image/jpeg;base64,")
+
+
 def test_images_api_requires_internal_secret_when_configured(monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_SECRET", "top-secret-internal-token")
     from app.config.settings import get_settings
@@ -184,7 +239,7 @@ def test_images_api_requires_internal_secret_when_configured(monkeypatch):
         headers={"X-Internal-Secret": "top-secret-internal-token"},
     )
     assert r2.status_code == 200
-    assert len(r2.json()["data"]) == 4
+    assert len(r2.json()["data"]) == 5
 
     r3 = client.post(
         "/internal/v1/images/generate",
