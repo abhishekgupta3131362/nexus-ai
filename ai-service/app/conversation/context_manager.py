@@ -9,8 +9,8 @@ from app.llm.factory import route_model_for_task
 from app.prompts.loader import render_prompt
 
 
-def format_history_block(history: List[Dict[str, str]], max_turns: int = 8, max_chars: int = 4000) -> str:
-    """Selects recent turns within strict character/token budget."""
+def format_history_block(history: List[Dict[str, str]], max_turns: int = 12, max_chars: int = 10000) -> str:
+    """Selects recent turns within generous character/token budget so multi-turn context stays intact."""
     recent = history[-max_turns:] if max_turns > 0 else []
     lines: List[str] = []
     used = 0
@@ -19,7 +19,7 @@ def format_history_block(history: List[Dict[str, str]], max_turns: int = 8, max_
         content = str(turn.get("content", "")).strip()
         if not content:
             continue
-        line = f"{role}: {content[:800]}"
+        line = f"{role}: {content[:2400]}"
         if used + len(line) > max_chars and lines:
             break
         lines.append(line)

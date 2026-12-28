@@ -15,8 +15,9 @@ logger = logging.getLogger(__name__)
 
 _FOLLOW_UP_RE = re.compile(
     r"\b(it|its|that|those|this|these|they|them|their|he|him|his|she|her|"
-    r"more|else|above|previous|again|same|second|first|third|last|"
-    r"what about|how about|how many|tell me more|explain further|elaborate|continue|why)\b",
+    r"more|else|above|previous|again|same|second|first|third|last|1st|2nd|3rd|next|"
+    r"what about|how about|how many|tell me more|explain further|elaborate|continue|why|"
+    r"iska|iske|iski|uska|uske|uski|batao|samjhao|agla|aur|pehla|dusra|teesra)\b",
     re.IGNORECASE,
 )
 
@@ -56,8 +57,8 @@ async def rewrite_follow_up_query(
             messages=[LLMMessage(role="user", content=prompt)],
             model=route_model_for_task(provider, "rewrite"),
             temperature=0.0,
-            max_tokens=80,
-            timeout_seconds=8.0,
+            max_tokens=256,
+            timeout_seconds=10.0,
         )
         rewritten = res.content.strip().strip('"').strip("'")
         return rewritten if rewritten else latest_query.strip()

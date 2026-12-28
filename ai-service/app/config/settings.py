@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     llm_provider: str = Field(default="auto")
     llm_model: str = Field(default="")
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
-    llm_max_tokens: int = Field(default=2048, ge=64, le=8192)
+    llm_max_tokens: int = Field(default=4096, ge=64, le=16384)
     grounding_allow_general_knowledge: bool = Field(default=True)
     openai_api_key: str = Field(default="")
     gemini_api_key: str = Field(default="")

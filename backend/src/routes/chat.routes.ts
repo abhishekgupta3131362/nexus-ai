@@ -143,8 +143,8 @@ export function createChatRouter(
     let clientClosed = false;
     let persistedFinal = false;
 
-    req.on('close', () => {
-      if (!persistedFinal) {
+    res.on('close', () => {
+      if (!res.writableEnded && !persistedFinal) {
         clientClosed = true;
         abortController.abort();
       }

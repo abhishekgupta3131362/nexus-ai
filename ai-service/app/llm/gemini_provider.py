@@ -56,7 +56,7 @@ class GoogleGeminiProvider(LLMProvider):
         messages: List[LLMMessage],
         model: Optional[str] = None,
         temperature: float = 0.2,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
         timeout_seconds: float = 45.0,
     ) -> LLMResult:
         chosen = model or self._default_model
@@ -92,7 +92,7 @@ class GoogleGeminiProvider(LLMProvider):
         messages: List[LLMMessage],
         model: Optional[str] = None,
         temperature: float = 0.2,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
         timeout_seconds: float = 60.0,
     ) -> AsyncIterator[LLMStreamChunk]:
         chosen = model or self._default_model

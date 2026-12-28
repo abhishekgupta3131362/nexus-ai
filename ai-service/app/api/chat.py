@@ -184,7 +184,7 @@ async def _stream_conversational_rag(
     user_prompt = render_prompt(
         "generation/grounded_answer.txt",
         summary=payload.summary.strip() or "(none)",
-        history=format_history_block(history_dicts, max_turns=8, max_chars=4000),
+        history=format_history_block(history_dicts, max_turns=12, max_chars=10000),
         sources=sources_block,
         grounding_policy=grounding_policy,
         question=payload.query,

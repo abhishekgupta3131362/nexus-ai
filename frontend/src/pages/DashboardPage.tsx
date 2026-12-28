@@ -6,6 +6,7 @@ import {
   Loader2,
   Mail,
   Paperclip,
+  RotateCcw,
   Search,
   Send,
   Sparkles,
@@ -17,6 +18,15 @@ import { useUiStore } from '@/contexts/uiStore';
 import { listChatProviders, streamChatMessage } from '@/services/chatService';
 import { listDocuments, uploadDocument } from '@/services/documentService';
 import type { MessageCitationItem } from '@/types/chat';
+
+interface HomeTurn {
+  id: string;
+  role: 'USER' | 'ASSISTANT';
+  content: string;
+  citations?: MessageCitationItem[];
+  provider?: string;
+  model?: string;
+}
 
 const TEMPLATE_CHATS = [
   {
@@ -42,10 +52,9 @@ export function DashboardPage() {
   const [prompt, setPrompt] = useState('');
   const [useKnowledge, setUseKnowledge] = useState(true);
   const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'openai'>('auto');
-  const [answerMeta, setAnswerMeta] = useState<{ provider?: string; model?: string } | null>(null);
+  const [activeConvId, setActiveConvId] = useState<string | null>(null);
+  const [turns, setTurns] = useState<HomeTurn[]>([]);
   const [streaming, setStreaming] = useState(false);
-  const [answer, setAnswer] = useState('');
-  const [citations, setCitations] = useState<MessageCitationItem[]>([]);
   const [uploadNote, setUploadNote] = useState('');
 
   const docsQuery = useQuery({
@@ -58,22 +67,42 @@ export function DashboardPage() {
     staleTime: 60_000,
   });
 
+  function startNewChat() {
+    setActiveConvId(null);
+    setTurns([]);
+    setPrompt('');
+  }
+
   async function runQuickAsk(text: string) {
     const q = text.trim();
     if (!q || streaming) return;
     setPrompt('');
-    setAnswer('');
-    setAnswerMeta(null);
-    setCitations([]);
     setStreaming(true);
     setAgentActivity({ searching: 'active', retrieving: 'idle', generating: 'idle' });
+
+    const userTurnId = `u-${Date.now()}`;
+    const assistantTurnId = `a-${Date.now()}`;
+    setTurns((prev) => [
+      ...prev,
+      { id: userTurnId, role: 'USER', content: q },
+      { id: assistantTurnId, role: 'ASSISTANT', content: '', citations: [] },
+    ]);
 
     const controller = new AbortController();
     try {
       await streamChatMessage(
-        { content: q, mode: useKnowledge ? 'hybrid' : 'keyword', allowGeneralKnowledge: true, provider: selectedProvider },
+        {
+          conversationId: activeConvId ?? undefined,
+          content: q,
+          mode: useKnowledge ? 'hybrid' : 'keyword',
+          allowGeneralKnowledge: true,
+          provider: selectedProvider,
+        },
         controller.signal,
         {
+          onConversationReady: ({ conversationId }) => {
+            if (!activeConvId) setActiveConvId(conversationId);
+          },
           onStatus: (msg) => {
             if (msg.toLowerCase().includes('searching')) {
               setAgentActivity({ searching: 'done', retrieving: 'active', generating: 'idle' });
@@ -83,15 +112,31 @@ export function DashboardPage() {
           },
           onToken: (delta) => {
             setAgentActivity({ searching: 'done', retrieving: 'done', generating: 'active' });
-            setAnswer((prev) => prev + delta);
+            setTurns((prev) =>
+              prev.map((t) => (t.id === assistantTurnId ? { ...t, content: t.content + delta } : t)),
+            );
           },
           onCitation: (cite) => {
-            setCitations((prev) => [...prev, cite]);
+            setTurns((prev) =>
+              prev.map((t) =>
+                t.id === assistantTurnId ? { ...t, citations: [...(t.citations ?? []), cite] } : t,
+              ),
+            );
           },
           onCompleted: (done) => {
-            setAnswer(done.content);
-            setAnswerMeta({ provider: done.provider, model: done.model });
-            setCitations(done.citations ?? []);
+            setTurns((prev) =>
+              prev.map((t) =>
+                t.id === assistantTurnId
+                  ? {
+                      ...t,
+                      content: done.content,
+                      citations: done.citations ?? t.citations,
+                      provider: done.provider,
+                      model: done.model,
+                    }
+                  : t,
+              ),
+            );
             setAgentActivity({ searching: 'done', retrieving: 'done', generating: 'done' });
             if (done.citations?.[0]) {
               setTopRagSource({
@@ -102,7 +147,9 @@ export function DashboardPage() {
             }
           },
           onError: (err) => {
-            setAnswer(`⚠️ ${err}`);
+            setTurns((prev) =>
+              prev.map((t) => (t.id === assistantTurnId ? { ...t, content: `⚠️ ${err}` } : t)),
+            );
             setAgentActivity({ searching: 'idle', retrieving: 'idle', generating: 'idle' });
           },
         },
@@ -130,7 +177,7 @@ export function DashboardPage() {
   }
 
   return (
-    <div className="min-h-[calc(100vh-8rem)] flex flex-col justify-between max-w-5xl mx-auto pt-8 sm:pt-12 pb-6 gap-12">
+    <div className="min-h-[calc(100vh-8rem)] flex flex-col justify-between max-w-5xl mx-auto pt-8 sm:pt-12 pb-6 gap-10">
       {/* Center Hero + Composer */}
       <div className="flex flex-col items-center text-center space-y-5">
         {/* Centered Brand Emblem */}
@@ -151,6 +198,69 @@ export function DashboardPage() {
           </p>
         </div>
 
+        {/* Multi-Turn Live Conversation Thread (keeps full conversation memory!) */}
+        {turns.length > 0 && (
+          <div className="w-full max-w-2xl space-y-3 text-left">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-[11px] font-medium text-zinc-500">
+                Active thread • memory preserved across follow-ups
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={startNewChat}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#eceae6] bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-600 hover:bg-stone-50"
+                >
+                  <RotateCcw className="h-3 w-3" /> New Chat
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/chat')}
+                  className="text-[11px] font-medium text-amber-700 hover:underline"
+                >
+                  Open full chat →
+                </button>
+              </div>
+            </div>
+
+            {turns.map((turn) =>
+              turn.role === 'USER' ? (
+                <div key={turn.id} className="flex justify-end">
+                  <div className="max-w-[85%] rounded-2xl bg-zinc-900 px-4 py-2.5 text-sm text-white">
+                    {turn.content}
+                  </div>
+                </div>
+              ) : (
+                <div key={turn.id} className="omni-card rounded-2xl p-5 sm:p-6 space-y-3">
+                  <div className="flex items-center justify-between border-b border-stone-100 pb-2">
+                    <span className="inline-flex items-center gap-2 text-xs font-semibold text-amber-800">
+                      <Sparkles className="h-3.5 w-3.5 text-amber-600" /> RockAI
+                      {turn.model && (
+                        <span className="rounded-full border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] font-normal text-zinc-500">
+                          {turn.provider} • {turn.model}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  <MarkdownRenderer content={turn.content || 'Thinking…'} />
+                  {turn.citations && turn.citations.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-3 border-t border-stone-100">
+                      {turn.citations.map((c) => (
+                        <span
+                          key={c.citationIndex}
+                          className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] text-amber-800"
+                        >
+                          [{c.citationIndex}] {c.documentName} p.{c.pageNumber}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ),
+            )}
+          </div>
+        )}
+
         {/* Floating White Composer Card */}
         <form
           onSubmit={handleSubmit}
@@ -168,7 +278,7 @@ export function DashboardPage() {
                   void runQuickAsk(prompt);
                 }
               }}
-              placeholder="Ask anything RockAI..."
+              placeholder={turns.length > 0 ? 'Ask a follow-up question...' : 'Ask anything RockAI...'}
               className="w-full resize-none bg-transparent text-sm text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
             />
           </div>
@@ -253,69 +363,35 @@ export function DashboardPage() {
 
           {uploadNote && <p className="mt-2.5 text-[11px] font-medium text-emerald-700">{uploadNote}</p>}
         </form>
-
-        {/* Live Answer Output Card (appears cleanly when asking from Home) */}
-        {(answer || streaming) && (
-          <div className="w-full max-w-2xl omni-card rounded-2xl p-5 sm:p-6 text-left space-y-3">
-            <div className="flex items-center justify-between border-b border-stone-100 pb-2.5">
-              <span className="inline-flex items-center gap-2 text-xs font-semibold text-amber-800">
-                <Sparkles className="h-3.5 w-3.5 text-amber-600" /> RockAI
-                {answerMeta?.model && (
-                  <span className="rounded-full border border-stone-200 bg-stone-50 px-2 py-0.5 text-[10px] font-normal text-zinc-500">
-                    {answerMeta.provider} • {answerMeta.model}
-                  </span>
-                )}
-              </span>
-              <button
-                type="button"
-                onClick={() => navigate('/chat')}
-                className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900"
-              >
-                Open full chat →
-              </button>
-            </div>
-            <MarkdownRenderer content={answer || 'Thinking…'} />
-            {citations.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-3 border-t border-stone-100">
-                {citations.map((c) => (
-                  <span
-                    key={c.citationIndex}
-                    className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] text-amber-800"
-                  >
-                    [{c.citationIndex}] {c.documentName} p.{c.pageNumber}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
       </div>
 
       {/* Bottom Template Chats Section */}
-      <section className="space-y-4">
-        <h2 className="text-center text-base sm:text-lg font-bold tracking-tight text-zinc-900">
-          Find Your Template Chats AI
-        </h2>
+      {turns.length === 0 && (
+        <section className="space-y-4">
+          <h2 className="text-center text-base sm:text-lg font-bold tracking-tight text-zinc-900">
+            Find Your Template Chats AI
+          </h2>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-4xl mx-auto">
-          {TEMPLATE_CHATS.map(({ text, icon: Icon }) => (
-            <button
-              key={text}
-              type="button"
-              onClick={() => void runQuickAsk(text)}
-              className="group omni-card rounded-2xl p-4 sm:p-5 text-left flex flex-col justify-between min-h-[126px] hover:border-amber-300 transition"
-            >
-              <p className="text-xs sm:text-[13px] font-medium text-zinc-700 leading-relaxed">{text}</p>
-              <div className="mt-4 flex items-center justify-between">
-                <Icon className="h-4 w-4 text-zinc-500" />
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-zinc-900 text-white group-hover:bg-[#c96d1b] transition">
-                  <Send className="h-3 w-3" />
-                </span>
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-4xl mx-auto">
+            {TEMPLATE_CHATS.map(({ text, icon: Icon }) => (
+              <button
+                key={text}
+                type="button"
+                onClick={() => void runQuickAsk(text)}
+                className="group omni-card rounded-2xl p-4 sm:p-5 text-left flex flex-col justify-between min-h-[126px] hover:border-amber-300 transition"
+              >
+                <p className="text-xs sm:text-[13px] font-medium text-zinc-700 leading-relaxed">{text}</p>
+                <div className="mt-4 flex items-center justify-between">
+                  <Icon className="h-4 w-4 text-zinc-500" />
+                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-zinc-900 text-white group-hover:bg-[#c96d1b] transition">
+                    <Send className="h-3 w-3" />
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

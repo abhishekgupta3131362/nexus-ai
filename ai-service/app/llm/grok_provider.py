@@ -37,12 +37,17 @@ class GrokProvider(LLMProvider):
         self._client = AsyncOpenAI(api_key=api_key, base_url=base_url)
         self._default_model = default_model
 
+    def _extra_kwargs(self, model: str) -> dict:
+        if "gpt-oss" in (model or "").lower():
+            return {"reasoning_effort": "low"}
+        return {}
+
     async def generate(
         self,
         messages: List[LLMMessage],
         model: Optional[str] = None,
         temperature: float = 0.2,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
         timeout_seconds: float = 45.0,
     ) -> LLMResult:
         chosen = model or self._default_model
@@ -53,6 +58,7 @@ class GrokProvider(LLMProvider):
                 temperature=temperature,
                 max_tokens=max_tokens,
                 timeout=timeout_seconds,
+                **self._extra_kwargs(chosen),
             )
             usage = resp.usage
             return LLMResult(
@@ -73,19 +79,21 @@ class GrokProvider(LLMProvider):
         messages: List[LLMMessage],
         model: Optional[str] = None,
         temperature: float = 0.2,
-        max_tokens: int = 2048,
+        max_tokens: int = 4096,
         timeout_seconds: float = 60.0,
     ) -> AsyncIterator[LLMStreamChunk]:
         chosen = model or self._default_model
+        effective_max = max(max_tokens, 4096) if "gpt-oss" in chosen.lower() else max_tokens
         try:
             stream = await self._client.chat.completions.create(
                 model=chosen,
                 messages=[{"role": m.role, "content": m.content} for m in messages],
                 temperature=temperature,
-                max_tokens=max_tokens,
+                max_tokens=effective_max,
                 stream=True,
                 stream_options={"include_usage": True},
                 timeout=timeout_seconds,
+                **self._extra_kwargs(chosen),
             )
             final_usage = TokenUsage()
             async for event in stream:
