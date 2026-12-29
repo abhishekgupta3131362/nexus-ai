@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { KrokiDiagram } from '@/components/KrokiDiagram';
 import { MermaidDiagram } from '@/components/MermaidDiagram';
+import { stripFakeBase64Pdf } from '@/utils/pdfExport';
 
 const KROKI_LANGS = new Set([
   'd2',
@@ -99,7 +100,7 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
           },
         }}
       >
-        {normalizeMathDelimiters(content)}
+        {normalizeMathDelimiters(stripFakeBase64Pdf(content))}
       </ReactMarkdown>
     </div>
   );

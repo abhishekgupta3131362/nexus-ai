@@ -37,6 +37,16 @@ export interface GeneratedImagePayload {
   createdAt?: string;
 }
 
+export interface GeneratedPdfPayload {
+  title: string;
+  filename: string;
+  markdown: string;
+  pageCount: number;
+  sizeBytes: number;
+  blobUrl: string;
+  engine: 'jspdf' | 'pdfkit';
+}
+
 export interface ChatMessageItem {
   id: string;
   conversationId: string;
@@ -54,5 +64,6 @@ export interface ChatMessageItem {
   feedbackScore?: number | null;
   citations: MessageCitationItem[];
   generatedImage?: GeneratedImagePayload;
+  generatedPdf?: GeneratedPdfPayload;
   attachedImageUrl?: string;
 }

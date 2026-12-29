@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { DocumentUploadDropzone } from '@/components/DocumentUploadDropzone';
 import { GeneratedImageCard } from '@/components/GeneratedImageCard';
+import { GeneratedPdfCard } from '@/components/GeneratedPdfCard';
 import { apiClient } from '@/services/apiClient';
 import {
   deleteConversation,
@@ -44,7 +45,12 @@ import {
   formatBytesCompact,
   type PastedScreenshot,
 } from '@/utils/clipboardImage';
-import { exportMarkdownWithJsPdf } from '@/utils/pdfExport';
+import {
+  buildGeneratedPdfPayload,
+  detectPdfRequest,
+  exportMarkdownWithJsPdf,
+  inferPdfTitle,
+} from '@/utils/pdfExport';
 
 export function ChatRagPage() {
   const qc = useQueryClient();
@@ -204,6 +210,147 @@ export function ChatRagPage() {
 
     const trimmed =
       raw || 'Analyze this screenshot carefully, extract key text or errors, and explain clearly.';
+
+    const autoPdf = !shotDataUrl ? detectPdfRequest(trimmed) : null;
+    if (autoPdf) {
+      setError('');
+      setInput('');
+      const tempUserId = `user-${Date.now()}`;
+      const tempAssistantId = `asst-${Date.now()}`;
+
+      if (autoPdf.mode === 'export_previous') {
+        const lastAssistant = [...messages]
+          .reverse()
+          .find((m) => m.role === 'ASSISTANT' && !m.generatedImage && !m.generatedPdf && m.content.trim());
+        if (!lastAssistant) {
+          setMessages((prev) => [
+            ...prev,
+            { id: tempUserId, conversationId: activeConvId ?? '', role: 'USER', content: trimmed, status: 'COMPLETED', citations: [] },
+            {
+              id: tempAssistantId,
+              conversationId: activeConvId ?? '',
+              role: 'ASSISTANT',
+              content: 'Tell me what topic to put in the PDF (e.g. *"give me a downloadable pdf on Newton\'s laws"*), or ask a question first!',
+              status: 'COMPLETED',
+              citations: [],
+            },
+          ]);
+          return;
+        }
+        setStreaming(true);
+        setStatusNote('Building downloadable PDF…');
+        try {
+          const pdfTitle = inferPdfTitle(lastAssistant.content, 'RockAI Notes');
+          const builtPdf = await buildGeneratedPdfPayload({
+            title: pdfTitle,
+            subtitle: 'Exported from RockAI Chat',
+            content: lastAssistant.content,
+          });
+          setMessages((prev) => [
+            ...prev,
+            { id: tempUserId, conversationId: activeConvId ?? '', role: 'USER', content: trimmed, status: 'COMPLETED', citations: [] },
+            {
+              id: tempAssistantId,
+              conversationId: activeConvId ?? '',
+              role: 'ASSISTANT',
+              content: 'Your PDF is ready — click **Download PDF** below.',
+              status: 'COMPLETED',
+              modelProvider: 'jsPDF',
+              modelName: 'vector',
+              citations: [],
+              generatedPdf: builtPdf,
+            },
+          ]);
+        } catch {
+          setError('Failed to build PDF file.');
+        } finally {
+          setStatusNote('');
+          setStreaming(false);
+        }
+        return;
+      }
+
+      // generate_topic mode
+      const topic = autoPdf.topic || trimmed;
+      setStreaming(true);
+      setStatusNote(`Generating PDF about "${topic}"…`);
+      setMessages((prev) => [
+        ...prev,
+        { id: tempUserId, conversationId: activeConvId ?? '', role: 'USER', content: trimmed, status: 'COMPLETED', citations: [] },
+        { id: tempAssistantId, conversationId: activeConvId ?? '', role: 'ASSISTANT', content: '', status: 'STREAMING', citations: [] },
+      ]);
+      const controller = new AbortController();
+      abortRef.current = controller;
+      let mdBuffer = '';
+      try {
+        await streamChatMessage(
+          {
+            conversationId: activeConvId ?? undefined,
+            content: `Write a complete, well-structured Markdown document (with # title, ## sections, bullet points, formulas if relevant, and examples) about: ${topic}. NEVER include base64 strings or fake download links.`,
+            mode: 'keyword',
+            allowGeneralKnowledge: true,
+            provider: selectedProvider,
+          },
+          controller.signal,
+          {
+            onConversationReady: ({ conversationId, messageId }) => {
+              loadedConvRef.current = conversationId;
+              if (!activeConvId) setActiveConvId(conversationId);
+              setMessages((prev) => prev.map((m) => (m.id === tempAssistantId ? { ...m, id: messageId, conversationId } : m)));
+            },
+            onStatus: (text) => setStatusNote(text),
+            onToken: (delta) => {
+              mdBuffer += delta;
+            },
+            onCitation: () => undefined,
+            onCompleted: (done) => {
+              const finalMd = (done.content || mdBuffer).trim();
+              const pdfTitle = inferPdfTitle(finalMd, topic);
+              void buildGeneratedPdfPayload({
+                title: pdfTitle,
+                subtitle: `Generated by RockAI (${done.provider ?? 'ai'})`,
+                content: finalMd,
+              })
+                .then((builtPdf) => {
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === done.messageId || m.status === 'STREAMING'
+                        ? {
+                            ...m,
+                            id: done.messageId,
+                            status: 'COMPLETED',
+                            content: `Here is your downloadable PDF on **${pdfTitle}**.`,
+                            modelProvider: done.provider,
+                            modelName: done.model,
+                            generatedPdf: builtPdf,
+                          }
+                        : m,
+                    ),
+                  );
+                })
+                .catch(() => {
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === done.messageId || m.status === 'STREAMING'
+                        ? { ...m, id: done.messageId, status: 'COMPLETED', content: finalMd }
+                        : m,
+                    ),
+                  );
+                });
+            },
+            onError: (msg) => {
+              setError(msg);
+              setMessages((prev) => prev.map((m) => (m.status === 'STREAMING' ? { ...m, status: 'FAILED' } : m)));
+            },
+          },
+        );
+      } finally {
+        abortRef.current = null;
+        setStatusNote('');
+        setStreaming(false);
+      }
+      return;
+    }
 
     const imgPrompt = !shotDataUrl ? (imageMode ? trimmed : detectImagePrompt(trimmed)) : null;
     if (imgPrompt) {
@@ -506,6 +653,11 @@ export function ChatRagPage() {
                 {msg.role === 'ASSISTANT' ? (
                   msg.generatedImage ? (
                     <GeneratedImageCard image={msg.generatedImage} dark />
+                  ) : msg.generatedPdf ? (
+                    <div className="space-y-2.5">
+                      {msg.content && <MarkdownRenderer content={msg.content} />}
+                      <GeneratedPdfCard pdf={msg.generatedPdf} dark />
+                    </div>
                   ) : (
                     <MarkdownRenderer content={msg.content || (msg.status === 'STREAMING' ? '…' : '')} />
                   )

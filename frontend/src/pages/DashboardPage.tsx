@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { GeneratedImageCard } from '@/components/GeneratedImageCard';
+import { GeneratedPdfCard } from '@/components/GeneratedPdfCard';
 import { MarkdownRenderer } from '@/components/MarkdownRenderer';
 import { useUiStore } from '@/contexts/uiStore';
 import { listChatProviders, streamChatMessage } from '@/services/chatService';
@@ -29,14 +30,19 @@ import {
   type ImageAspectRatio,
   type ImageProviderId,
 } from '@/services/imageService';
-import type { GeneratedImagePayload, MessageCitationItem } from '@/types/chat';
+import type { GeneratedImagePayload, GeneratedPdfPayload, MessageCitationItem } from '@/types/chat';
 import {
   compressImageFile,
   extractImageFilesFromDataTransfer,
   formatBytesCompact,
   type PastedScreenshot,
 } from '@/utils/clipboardImage';
-import { exportMarkdownWithJsPdf } from '@/utils/pdfExport';
+import {
+  buildGeneratedPdfPayload,
+  detectPdfRequest,
+  exportMarkdownWithJsPdf,
+  inferPdfTitle,
+} from '@/utils/pdfExport';
 import { envConfig } from '@/utils/env';
 
 interface HomeTurn {
@@ -48,6 +54,7 @@ interface HomeTurn {
   provider?: string;
   model?: string;
   generatedImage?: GeneratedImagePayload;
+  generatedPdf?: GeneratedPdfPayload;
 }
 
 const TEMPLATE_CHATS = [
@@ -208,6 +215,136 @@ export function DashboardPage() {
     if ((!raw && !shot) || streaming) return;
 
     const q = raw || 'Analyze this screenshot carefully, extract key text or errors, and explain clearly.';
+
+    const autoPdf = !shot ? detectPdfRequest(q) : null;
+    if (autoPdf) {
+      setPrompt('');
+      setUploadNote('');
+      const userTurnId = `u-${Date.now()}`;
+      const assistantTurnId = `a-${Date.now()}`;
+
+      if (autoPdf.mode === 'export_previous') {
+        const lastAssistant = [...turns]
+          .reverse()
+          .find((t) => t.role === 'ASSISTANT' && !t.generatedImage && !t.generatedPdf && t.content.trim());
+        if (!lastAssistant) {
+          setTurns((prev) => [
+            ...prev,
+            { id: userTurnId, role: 'USER', content: q },
+            {
+              id: assistantTurnId,
+              role: 'ASSISTANT',
+              content: 'Tell me what topic you want in the PDF (e.g. *"give me a downloadable pdf on Newton\'s laws"*), or ask a question first and then click **PDF**!',
+            },
+          ]);
+          return;
+        }
+        setStreaming(true);
+        setStreamStatus('Building real downloadable PDF…');
+        setTurns((prev) => [
+          ...prev,
+          { id: userTurnId, role: 'USER', content: q },
+          { id: assistantTurnId, role: 'ASSISTANT', content: '', citations: [] },
+        ]);
+        try {
+          const pdfTitle = inferPdfTitle(lastAssistant.content, 'RockAI Notes');
+          const builtPdf = await buildGeneratedPdfPayload({
+            title: pdfTitle,
+            subtitle: 'Exported from RockAI Conversation',
+            content: lastAssistant.content,
+          });
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.id === assistantTurnId
+                ? { ...t, content: 'Your PDF is ready — click **Download PDF** below.', provider: 'jsPDF', model: 'vector', generatedPdf: builtPdf }
+                : t,
+            ),
+          );
+        } catch {
+          setTurns((prev) =>
+            prev.map((t) => (t.id === assistantTurnId ? { ...t, content: '⚠️ Failed to build PDF file.' } : t)),
+          );
+        } finally {
+          setStreamStatus('');
+          setStreaming(false);
+        }
+        return;
+      }
+
+      // generate_topic mode: draft clean Markdown then build real binary PDF automatically
+      const topic = autoPdf.topic || q;
+      setStreaming(true);
+      setStreamStatus(`Generating PDF about "${topic}"…`);
+      setTurns((prev) => [
+        ...prev,
+        { id: userTurnId, role: 'USER', content: q },
+        { id: assistantTurnId, role: 'ASSISTANT', content: '', citations: [] },
+      ]);
+      const controller = new AbortController();
+      abortRef.current = controller;
+      let mdBuffer = '';
+      try {
+        await streamChatMessage(
+          {
+            conversationId: activeConvId ?? undefined,
+            content: `Write a complete, well-structured Markdown document (with # title, ## sections, bullet points, formulas if relevant, and examples) about: ${topic}. NEVER include base64 strings or fake download links.`,
+            mode: 'keyword',
+            allowGeneralKnowledge: true,
+            provider: selectedProvider,
+          },
+          controller.signal,
+          {
+            onConversationReady: ({ conversationId }) => {
+              if (!activeConvId) setActiveConvId(conversationId);
+            },
+            onStatus: (msg) => setStreamStatus(msg),
+            onToken: (delta) => {
+              mdBuffer += delta;
+            },
+            onCitation: () => undefined,
+            onCompleted: (done) => {
+              const finalMd = (done.content || mdBuffer).trim();
+              const pdfTitle = inferPdfTitle(finalMd, topic);
+              void buildGeneratedPdfPayload({
+                title: pdfTitle,
+                subtitle: `Generated by RockAI (${done.provider ?? 'ai'})`,
+                content: finalMd,
+              })
+                .then((builtPdf) => {
+                  setTurns((prev) =>
+                    prev.map((t) =>
+                      t.id === assistantTurnId
+                        ? {
+                            ...t,
+                            content: `Here is your downloadable PDF on **${pdfTitle}**.`,
+                            provider: done.provider,
+                            model: done.model,
+                            generatedPdf: builtPdf,
+                          }
+                        : t,
+                    ),
+                  );
+                })
+                .catch(() => {
+                  setTurns((prev) =>
+                    prev.map((t) => (t.id === assistantTurnId ? { ...t, content: finalMd } : t)),
+                  );
+                });
+            },
+            onError: (err) => {
+              setTurns((prev) =>
+                prev.map((t) => (t.id === assistantTurnId ? { ...t, content: `⚠️ ${err}` } : t)),
+              );
+            },
+          },
+        );
+      } finally {
+        abortRef.current = null;
+        setStreamStatus('');
+        setStreaming(false);
+      }
+      return;
+    }
 
     const autoImagePrompt = !shot ? (imageMode ? q : detectImagePrompt(q)) : null;
     if (autoImagePrompt) {
@@ -427,6 +564,11 @@ export function DashboardPage() {
                   </div>
                   {turn.generatedImage ? (
                     <GeneratedImageCard image={turn.generatedImage} />
+                  ) : turn.generatedPdf ? (
+                    <div className="space-y-2.5">
+                      {turn.content && <MarkdownRenderer content={turn.content} />}
+                      <GeneratedPdfCard pdf={turn.generatedPdf} />
+                    </div>
                   ) : turn.content ? (
                     <MarkdownRenderer content={turn.content} />
                   ) : (

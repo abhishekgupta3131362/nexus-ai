@@ -1,4 +1,84 @@
 import { apiClient } from '@/services/apiClient';
+import type { GeneratedPdfPayload } from '@/types/chat';
+
+export interface PdfIntent {
+  mode: 'export_previous' | 'generate_topic';
+  topic?: string;
+}
+
+/**
+ * Extracts a clean human title from the first Markdown heading in a response,
+ * falling back to the prompt snippet.
+ */
+export function inferPdfTitle(markdown: string, fallback = 'RockAI Document'): string {
+  const headingMatch = /^\s*#{1,3}\s+(.+)$/m.exec(markdown);
+  const raw = headingMatch?.[1] ? stripMarkdownInline(headingMatch[1]) : fallback;
+  return raw.replace(/[^\w\s().,:-]/g, '').trim().slice(0, 72) || 'RockAI Document';
+}
+
+/**
+ * Detects English/Hinglish requests asking for a downloadable PDF file or link
+ * so RockAI generates a real binary PDF instead of hallucinating base64 text.
+ */
+export function detectPdfRequest(input: string): PdfIntent | null {
+  const text = input.trim();
+  if (!text || text.length > 260) return null;
+  if (!/\bpdf\b/i.test(text)) return null;
+
+  // Ignore conceptual questions about PDF libraries/formats
+  if (/^(?:what|why|how\s+does|compare|difference|explain\s+pdf|which\s+pdf|is\s+pdf)\b/i.test(text)) {
+    return null;
+  }
+
+  const hasAction =
+    /\b(give|download|downloadable|export|generate|create|make|convert|save|turn|send|provide|link|banao|bana\s+do|banade|de\s+do|do|chahiye|nikaalo|nikal)\b/i.test(
+      text,
+    );
+  if (!hasAction) return null;
+
+  // Topic phrasing: "give me a downloadable pdf on Newton's laws", "pdf about ML"
+  const topicEn = /\bpdf\s+(?:file\s+|document\s+|notes\s+|link\s+)?(?:on|about|for|of|regarding|explaining|covering)\s+(.+)$/i.exec(
+    text,
+  );
+  if (topicEn?.[1]) {
+    const cleaned = topicEn[1].replace(/[?.!]+$/, '').trim();
+    const isSelfRef = /^(?:this|that|it|above|previous|last|answer|response|chat|that\s+answer|this\s+answer|previous\s+answer|last\s+response|the\s+above|the\s+previous|your\s+answer|my\s+answer)$/i.test(
+      cleaned,
+    );
+    if (!isSelfRef && cleaned.length >= 3) {
+      return { mode: 'generate_topic', topic: cleaned };
+    }
+  }
+
+  // Hinglish topic phrasing: "newton laws ka pdf banao" / "python ke pdf do"
+  const topicHi = /^(.+?)\s+(?:ka|ki|ke)\s+(?:downloadable\s+)?pdf\s+(?:banao|bana\s+do|banade|do|de\s+do|chahiye|link)/i.exec(
+    text,
+  );
+  if (topicHi?.[1]) {
+    const cleaned = topicHi[1].trim();
+    const isSelfRef = /^(?:is|iska|iske|iski|ye|yeh|upar|previous|last|response|answer)$/i.test(cleaned);
+    if (!isSelfRef && cleaned.length >= 3) {
+      return { mode: 'generate_topic', topic: cleaned };
+    }
+  }
+
+  return { mode: 'export_previous' };
+}
+
+/**
+ * Strips hallucinated data:application/pdf;base64,... walls if an older model
+ * response ever attempted to print raw PDF bytes in Markdown.
+ */
+export function stripFakeBase64Pdf(text: string): string {
+  if (!/data:application\/pdf;base64,/i.test(text)) return text;
+  return text.replace(
+    /\[[^\]]*\]\(\s*data:application\/pdf;base64,[A-Za-z0-9+/=\s]+\)?/gi,
+    '*(Use the **PDF** button on this response or **PDF Studio** to download a real PDF file.)*',
+  ).replace(
+    /data:application\/pdf;base64,[A-Za-z0-9+/=\s]{80,}/gi,
+    '*(Raw base64 removed — use the **PDF** button or **PDF Studio** for a real downloadable PDF.)*',
+  );
+}
 
 export interface PdfTableData {
   headers: string[];
@@ -66,10 +146,10 @@ export function parseCsvTable(rawCsv: string): PdfTableData | undefined {
 }
 
 /**
- * Pure client-side vector PDF export powered by jsPDF (MIT, free).
+ * Pure client-side vector PDF builder powered by jsPDF (MIT, free).
  * Lazy-imported so initial app bundle stays fast.
  */
-export async function exportMarkdownWithJsPdf(opts: PdfExportOptions): Promise<void> {
+export async function buildGeneratedPdfPayload(opts: PdfExportOptions): Promise<GeneratedPdfPayload> {
   const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
@@ -255,7 +335,28 @@ export async function exportMarkdownWithJsPdf(opts: PdfExportOptions): Promise<v
     doc.text(`Page ${p} of ${totalPages}`, pageW - marginX, pageH - 22, { align: 'right' });
   }
 
-  doc.save(`${slugifyPdfName(opts.title)}.pdf`);
+  const filename = `${slugifyPdfName(opts.title)}.pdf`;
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+
+  return {
+    title: opts.title.trim() || 'RockAI Document',
+    filename,
+    markdown: opts.content,
+    pageCount: totalPages,
+    sizeBytes: blob.size,
+    blobUrl,
+    engine: 'jspdf',
+  };
+}
+
+export async function exportMarkdownWithJsPdf(opts: PdfExportOptions): Promise<void> {
+  const built = await buildGeneratedPdfPayload(opts);
+  const a = document.createElement('a');
+  a.href = built.blobUrl;
+  a.download = built.filename;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(built.blobUrl), 1500);
 }
 
 /**

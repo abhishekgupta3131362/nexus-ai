@@ -1,4 +1,5 @@
-import { lazy, Suspense, useMemo, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   AlertTriangle,
   Code2,
@@ -83,6 +84,7 @@ const TABS: Array<{ id: PdfTab; label: string; badge: string; icon: typeof FileD
 ];
 
 export function PdfStudioPage() {
+  const location = useLocation();
   const [tab, setTab] = useState<PdfTab>('jspdf');
   const [title, setTitle] = useState('RockAI Executive Report');
   const [subtitle, setSubtitle] = useState('Enterprise Knowledge & Autonomous Workflow Platform');
@@ -92,6 +94,14 @@ export function PdfStudioPage() {
   const [content, setContent] = useState(DEFAULT_MARKDOWN);
   const [csvTable, setCsvTable] = useState(DEFAULT_CSV);
   const [htmlCode, setHtmlCode] = useState(DEFAULT_HTML);
+
+  useEffect(() => {
+    const st = location.state as { title?: string; content?: string } | null;
+    if (st?.content) {
+      setContent(st.content);
+      if (st.title) setTitle(st.title);
+    }
+  }, [location.state]);
 
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
