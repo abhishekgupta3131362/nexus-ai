@@ -81,10 +81,10 @@
   color: #9a3412;
 }
 .markdown-body pre {
-  background: #18181b;
-  border: 1px solid #27272a;
-  border-radius: 0.75rem;
-  padding: 0.85rem 1rem;
+  background: #f6f6f7;
+  border: 1px solid #e7e7ea;
+  border-radius: 1rem;
+  padding: 0.9rem 1.1rem;
   overflow-x: auto;
   margin: 0.75em 0;
 }
@@ -92,7 +92,16 @@
   background: transparent;
   border: 0;
   padding: 0;
-  color: #f4f4f5;
+  color: #1f2937;
+  font-size: 0.86em;
+  line-height: 1.65;
+}
+.rockai-code-block pre {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+  padding: 0.25rem 1.25rem 1.1rem;
 }
 .markdown-body table {
   width: 100%;
