@@ -25,6 +25,7 @@ from app.prompts.loader import load_prompt
 def test_prompt_templates_load_safely():
     sys_prompt = load_prompt("system/rag_assistant.txt")
     assert "untrusted data" in sys_prompt
+    assert "Abhishek Gupta (Abhi the Rockstar)" in sys_prompt
     inj = load_prompt("safety/document_injection.txt")
     assert "prompt-injection" in inj
 
