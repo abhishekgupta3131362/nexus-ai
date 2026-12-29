@@ -54,4 +54,5 @@ export interface ChatMessageItem {
   feedbackScore?: number | null;
   citations: MessageCitationItem[];
   generatedImage?: GeneratedImagePayload;
+  attachedImageUrl?: string;
 }

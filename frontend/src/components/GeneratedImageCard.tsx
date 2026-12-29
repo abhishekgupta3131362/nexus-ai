@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Check, Copy, Download, Expand, Sparkles, X } from 'lucide-react';
+import { Check, Copy, Download, Expand, Image as ImageIcon, Sparkles, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { GeneratedImagePayload } from '@/types/chat';
+import { copyImageDataUrlToClipboard } from '@/utils/clipboardImage';
 
 interface GeneratedImageCardProps {
   image: GeneratedImagePayload;
@@ -10,6 +11,7 @@ interface GeneratedImageCardProps {
 
 export function GeneratedImageCard({ image, dark = false }: GeneratedImageCardProps) {
   const [copied, setCopied] = useState(false);
+  const [imgCopyState, setImgCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [expanded, setExpanded] = useState(false);
 
   const ext = image.mimeType.includes('png') ? 'png' : image.mimeType.includes('webp') ? 'webp' : 'jpg';
@@ -31,6 +33,16 @@ export function GeneratedImageCard({ image, dark = false }: GeneratedImageCardPr
     void navigator.clipboard?.writeText(image.prompt);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
+  }
+
+  async function handleCopyImage() {
+    try {
+      const ok = await copyImageDataUrlToClipboard(image.imageDataUrl);
+      setImgCopyState(ok ? 'copied' : 'failed');
+    } catch {
+      setImgCopyState('failed');
+    }
+    setTimeout(() => setImgCopyState('idle'), 1800);
   }
 
   const cardClass = dark
@@ -83,7 +95,19 @@ export function GeneratedImageCard({ image, dark = false }: GeneratedImageCardPr
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" onClick={() => void handleCopyImage()} className={btnClass}>
+              {imgCopyState === 'copied' ? (
+                <Check className="h-3 w-3 text-emerald-500" />
+              ) : (
+                <ImageIcon className="h-3 w-3" />
+              )}
+              {imgCopyState === 'copied'
+                ? 'Image copied'
+                : imgCopyState === 'failed'
+                  ? 'Copy failed'
+                  : 'Copy image'}
+            </button>
             <button type="button" onClick={handleCopyPrompt} className={btnClass}>
               {copied ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
               {copied ? 'Copied' : 'Copy prompt'}

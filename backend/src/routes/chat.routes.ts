@@ -5,7 +5,7 @@ import { getEnv } from '../config/env.js';
 import type { Logger } from '../config/logger.js';
 import { AppError } from '../middleware/errors.js';
 import type { CacheService } from '../services/cache.service.js';
-import { hasDirectLlmConfigured, streamDirectLlm } from '../services/directLlm.service.js';
+import { hasDirectLlmConfigured, hasDirectVisionConfigured, streamDirectLlm } from '../services/directLlm.service.js';
 
 const streamChatSchema = z.object({
   conversationId: z.string().uuid().optional(),
@@ -15,6 +15,14 @@ const streamChatSchema = z.object({
   allowGeneralKnowledge: z.boolean().optional(),
   provider: z.enum(['auto', 'gemini', 'groq', 'grok', 'xai', 'openrouter', 'openai']).optional(),
   model: z.string().trim().max(120).optional(),
+  imageDataUrl: z
+    .string()
+    .max(7_000_000)
+    .refine(
+      (v) => /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(v),
+      'imageDataUrl must be a valid base64 PNG/JPEG/WEBP data URL',
+    )
+    .optional(),
 });
 
 function writeSse(res: Response, event: string, data: unknown): void {
@@ -203,7 +211,10 @@ export function createChatRouter(
       orgHasChunks = true;
     }
 
-    const useDirectFastPath = hasDirectLlmConfigured() && !orgHasChunks;
+    const hasScreenshot = Boolean(parsed.data.imageDataUrl);
+    const useDirectFastPath = hasScreenshot
+      ? hasDirectVisionConfigured()
+      : hasDirectLlmConfigured() && !orgHasChunks;
 
     const persistCompletedMessage = async (
       finalContent: string,
@@ -283,6 +294,7 @@ export function createChatRouter(
             })),
             query: parsed.data.content,
             preferredProvider: parsed.data.provider,
+            imageDataUrl: parsed.data.imageDataUrl,
             signal: abortController.signal,
             onDelta: (delta) => {
               directEmitted = true;
@@ -355,6 +367,7 @@ export function createChatRouter(
             allowGeneralKnowledge: parsed.data.allowGeneralKnowledge,
             provider: parsed.data.provider,
             model: parsed.data.model,
+            imageDataUrl: parsed.data.imageDataUrl,
             requestId: String(req.id ?? ''),
           }),
           signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(65_000)]),
@@ -475,7 +488,7 @@ export function createChatRouter(
       } else {
         logger.error({ err: err instanceof Error ? err.message : 'unknown', convId: conv.id }, 'SSE stream failed');
         // Emergency failover: if Python AI service is down/timed out AND backend has LLM keys, stream directly!
-        if (!useDirectFastPath && !persistedFinal && hasDirectLlmConfigured()) {
+        if (!useDirectFastPath && !hasScreenshot && !persistedFinal && hasDirectLlmConfigured()) {
           try {
             const directRes = await streamDirectLlm({
               history: priorMessages.map((m) => ({

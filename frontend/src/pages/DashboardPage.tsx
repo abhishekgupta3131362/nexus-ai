@@ -13,6 +13,7 @@ import {
   Sparkles,
   Square,
   UserRound,
+  X,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { GeneratedImageCard } from '@/components/GeneratedImageCard';
@@ -28,12 +29,19 @@ import {
   type ImageProviderId,
 } from '@/services/imageService';
 import type { GeneratedImagePayload, MessageCitationItem } from '@/types/chat';
+import {
+  compressImageFile,
+  extractImageFilesFromDataTransfer,
+  formatBytesCompact,
+  type PastedScreenshot,
+} from '@/utils/clipboardImage';
 import { envConfig } from '@/utils/env';
 
 interface HomeTurn {
   id: string;
   role: 'USER' | 'ASSISTANT';
   content: string;
+  attachedImageUrl?: string;
   citations?: MessageCitationItem[];
   provider?: string;
   model?: string;
@@ -75,10 +83,40 @@ export function DashboardPage() {
   const [streamStatus, setStreamStatus] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
   const [uploadNote, setUploadNote] = useState('');
+  const [pastedShot, setPastedShot] = useState<PastedScreenshot | null>(null);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+
+  async function attachScreenshotFile(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setUploadNote('⚠️ Only image screenshots (PNG, JPG, WEBP) can be pasted here.');
+      return;
+    }
+    try {
+      const shot = await compressImageFile(file);
+      setPastedShot(shot);
+      setImageMode(false);
+      setUploadNote(`Screenshot ready (${formatBytesCompact(shot.sizeBytes)}) — press Send to analyze!`);
+    } catch {
+      setUploadNote('⚠️ Could not read pasted image. Try PNG, JPG, or WEBP.');
+    }
+  }
 
   // Silently wake up backend + AI service once on page load so Render free tier is warm before first message.
   useEffect(() => {
     void fetch(`${envConfig.apiBaseUrl}/health`).catch(() => undefined);
+  }, []);
+
+  // Global Ctrl+V / Cmd+V screenshot paste handler (works in composer or anywhere on Home).
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const images = extractImageFilesFromDataTransfer(e.clipboardData?.items, e.clipboardData?.files);
+      if (images.length === 0) return;
+      e.preventDefault();
+      void attachScreenshotFile(images[0]);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
   }, []);
 
   useEffect(() => {
@@ -112,6 +150,8 @@ export function DashboardPage() {
     setActiveConvId(null);
     setTurns([]);
     setPrompt('');
+    setPastedShot(null);
+    setUploadNote('');
   }
 
   async function runImageGen(displayText: string, imgPrompt: string) {
@@ -161,25 +201,30 @@ export function DashboardPage() {
   }
 
   async function runQuickAsk(text: string) {
-    const q = text.trim();
-    if (!q || streaming) return;
+    const shot = pastedShot;
+    const raw = text.trim();
+    if ((!raw && !shot) || streaming) return;
 
-    const autoImagePrompt = imageMode ? q : detectImagePrompt(q);
+    const q = raw || 'Analyze this screenshot carefully, extract key text or errors, and explain clearly.';
+
+    const autoImagePrompt = !shot ? (imageMode ? q : detectImagePrompt(q)) : null;
     if (autoImagePrompt) {
       await runImageGen(q, autoImagePrompt);
       return;
     }
 
     setPrompt('');
+    setPastedShot(null);
+    setUploadNote('');
     setStreaming(true);
-    setStreamStatus('Connecting…');
+    setStreamStatus(shot ? 'Analyzing screenshot…' : 'Connecting…');
     setAgentActivity({ searching: 'active', retrieving: 'idle', generating: 'idle' });
 
     const userTurnId = `u-${Date.now()}`;
     const assistantTurnId = `a-${Date.now()}`;
     setTurns((prev) => [
       ...prev,
-      { id: userTurnId, role: 'USER', content: q },
+      { id: userTurnId, role: 'USER', content: q, attachedImageUrl: shot?.dataUrl },
       { id: assistantTurnId, role: 'ASSISTANT', content: '', citations: [] },
     ]);
 
@@ -190,6 +235,7 @@ export function DashboardPage() {
         {
           conversationId: activeConvId ?? undefined,
           content: q,
+          imageDataUrl: shot?.dataUrl,
           mode: useKnowledge ? 'hybrid' : 'keyword',
           allowGeneralKnowledge: true,
           provider: selectedProvider,
@@ -338,8 +384,15 @@ export function DashboardPage() {
             {turns.map((turn) =>
               turn.role === 'USER' ? (
                 <div key={turn.id} className="flex justify-end">
-                  <div className="max-w-[85%] rounded-2xl bg-zinc-900 px-4 py-2.5 text-sm text-white">
-                    {turn.content}
+                  <div className="max-w-[85%] rounded-2xl bg-zinc-900 px-4 py-2.5 text-sm text-white space-y-2">
+                    {turn.attachedImageUrl && (
+                      <img
+                        src={turn.attachedImageUrl}
+                        alt="Attached screenshot"
+                        className="max-h-56 max-w-full rounded-xl border border-white/15 bg-black/20 object-contain"
+                      />
+                    )}
+                    <p className="whitespace-pre-wrap">{turn.content}</p>
                   </div>
                 </div>
               ) : (
@@ -387,8 +440,57 @@ export function DashboardPage() {
         {/* Floating White Composer Card */}
         <form
           onSubmit={handleSubmit}
-          className="w-full max-w-2xl omni-card rounded-2xl p-4 sm:p-5 text-left transition focus-within:border-amber-400/70 focus-within:shadow-[0_12px_36px_-18px_rgba(201,109,27,0.35)]"
+          onDragOver={(e) => {
+            const hasImage = Array.from(e.dataTransfer?.items ?? []).some(
+              (item) => item.kind === 'file' && item.type.startsWith('image/'),
+            );
+            if (hasImage) {
+              e.preventDefault();
+              setIsDraggingOver(true);
+            }
+          }}
+          onDragLeave={() => setIsDraggingOver(false)}
+          onDrop={(e) => {
+            const images = extractImageFilesFromDataTransfer(e.dataTransfer?.items, e.dataTransfer?.files);
+            setIsDraggingOver(false);
+            if (images.length === 0) return;
+            e.preventDefault();
+            void attachScreenshotFile(images[0]);
+          }}
+          className={`w-full max-w-2xl omni-card rounded-2xl p-4 sm:p-5 text-left transition ${
+            isDraggingOver
+              ? 'border-2 border-dashed border-[#c96d1b] bg-amber-50/50 shadow-[0_12px_36px_-18px_rgba(201,109,27,0.45)]'
+              : 'focus-within:border-amber-400/70 focus-within:shadow-[0_12px_36px_-18px_rgba(201,109,27,0.35)]'
+          }`}
         >
+          {pastedShot && (
+            <div className="mb-3 flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-2">
+              <img
+                src={pastedShot.dataUrl}
+                alt={pastedShot.name}
+                className="h-14 w-14 shrink-0 rounded-lg border border-amber-200/80 bg-white object-cover"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-zinc-900">{pastedShot.name}</p>
+                <p className="text-[11px] text-amber-800">
+                  {formatBytesCompact(pastedShot.sizeBytes)} • Ready for Vision AI
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPastedShot(null);
+                  setUploadNote('');
+                }}
+                className="rounded-lg p-1.5 text-zinc-500 hover:bg-amber-100 hover:text-zinc-900 transition"
+                title="Remove screenshot"
+                aria-label="Remove screenshot"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
           <div className="flex items-start gap-2.5">
             <Search className="h-4 w-4 text-zinc-400 mt-1 shrink-0" />
             <textarea
@@ -402,11 +504,13 @@ export function DashboardPage() {
                 }
               }}
               placeholder={
-                imageMode
-                  ? 'Describe the image you want to generate (e.g. a glowing orange glass workspace at sunset)...'
-                  : turns.length > 0
-                    ? 'Ask a follow-up question or say "generate an image of..."'
-                    : 'Ask anything RockAI — or type "image banao ..." to generate art!'
+                pastedShot
+                  ? 'Ask anything about this screenshot (or press Send to auto-analyze)…'
+                  : imageMode
+                    ? 'Describe the image you want to generate (e.g. a glowing orange glass workspace at sunset)...'
+                    : turns.length > 0
+                      ? 'Ask a follow-up question, press Ctrl+V for a screenshot, or say "generate an image of..."'
+                      : 'Ask anything, press Ctrl+V to paste a screenshot, or type "image banao ..."'
               }
               className="w-full resize-none bg-transparent text-sm text-zinc-800 placeholder:text-zinc-400 focus:outline-none"
             />
@@ -415,16 +519,22 @@ export function DashboardPage() {
           <input
             ref={fileRef}
             type="file"
-            accept=".pdf,.docx,.txt,.csv,.md,.json"
+            accept=".pdf,.docx,.txt,.csv,.md,.json,.png,.jpg,.jpeg,.webp"
             className="hidden"
-            onChange={(e) => void handleQuickUpload(e.target.files?.[0])}
+            onChange={(e) => {
+              void handleQuickUpload(e.target.files?.[0]);
+              e.target.value = '';
+            }}
           />
           <input
             ref={mediaRef}
             type="file"
             accept=".png,.jpg,.jpeg,.webp"
             className="hidden"
-            onChange={(e) => void handleQuickUpload(e.target.files?.[0])}
+            onChange={(e) => {
+              void attachScreenshotFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
           />
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-stone-100">
@@ -440,8 +550,9 @@ export function DashboardPage() {
                 type="button"
                 onClick={() => mediaRef.current?.click()}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#eceae6] bg-[#fafaf9] px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-stone-100 transition"
+                title="Attach or Ctrl+V paste a screenshot for Vision AI"
               >
-                <ImagePlus className="h-3.5 w-3.5 text-zinc-500" /> Upload Media
+                <ImagePlus className="h-3.5 w-3.5 text-zinc-500" /> Paste / Image
               </button>
               <button
                 type="button"
@@ -535,7 +646,7 @@ export function DashboardPage() {
               ) : (
                 <button
                   type="submit"
-                  disabled={!prompt.trim()}
+                  disabled={!prompt.trim() && !pastedShot}
                   className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-40 transition"
                   title="Send"
                 >
@@ -545,7 +656,19 @@ export function DashboardPage() {
             </div>
           </div>
 
-          {uploadNote && <p className="mt-2.5 text-[11px] font-medium text-emerald-700">{uploadNote}</p>}
+          {uploadNote ? (
+            <p
+              className={`mt-2.5 text-[11px] font-medium ${
+                uploadNote.startsWith('⚠️') ? 'text-rose-600' : 'text-emerald-700'
+              }`}
+            >
+              {uploadNote}
+            </p>
+          ) : (
+            <p className="mt-2.5 text-[10px] text-zinc-400">
+              Tip: Take a screenshot and press <kbd className="rounded border border-stone-200 bg-stone-50 px-1 py-0.5 font-sans text-[10px] text-zinc-600">Ctrl+V</kbd> or drag &amp; drop an image right here.
+            </p>
+          )}
         </form>
       </div>
 

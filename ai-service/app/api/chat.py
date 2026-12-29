@@ -48,6 +48,7 @@ class StreamChatRequest(BaseModel):
     allowGeneralKnowledge: Optional[bool] = None
     provider: Optional[str] = None
     model: Optional[str] = None
+    imageDataUrl: Optional[str] = Field(default=None, max_length=7_000_000)
     requestId: Optional[str] = None
 
 
@@ -83,6 +84,73 @@ async def _stream_conversational_rag(
             "mode": payload.mode,
         },
     )
+
+    # 0. Fast Vision path when user pastes a screenshot directly into chat
+    if payload.imageDataUrl and payload.imageDataUrl.startswith("data:image/"):
+        import base64
+        import re as _re
+        from google import genai as _genai
+        from google.genai import types as _types
+
+        match = _re.match(r"^data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$", payload.imageDataUrl)
+        if not match:
+            yield _sse("error", {"code": "INVALID_IMAGE", "message": "Pasted image must be a valid PNG/JPEG/WEBP data URL."})
+            return
+        if not (settings.gemini_api_key or "").strip():
+            yield _sse("error", {"code": "VISION_NOT_CONFIGURED", "message": "GEMINI_API_KEY is required on ai-service to analyze pasted screenshots."})
+            return
+
+        mime_type, b64_payload = match.group(1), match.group(2)
+        raw_bytes = base64.b64decode(b64_payload)
+        sys_prompt = load_prompt("system/rag_assistant.txt")
+        vis_model = "gemini-3.5-flash-lite"
+
+        try:
+            client = _genai.Client(api_key=settings.gemini_api_key)
+            resp = await asyncio.wait_for(
+                asyncio.to_thread(
+                    client.models.generate_content,
+                    model=vis_model,
+                    contents=[
+                        _types.Content(
+                            role="user",
+                            parts=[
+                                _types.Part.from_text(text=payload.query),
+                                _types.Part.from_bytes(data=raw_bytes, mime_type=mime_type),
+                            ],
+                        )
+                    ],
+                    config=_types.GenerateContentConfig(
+                        system_instruction=sys_prompt,
+                        temperature=0.35,
+                        max_output_tokens=2048,
+                    ),
+                ),
+                timeout=30.0,
+            )
+            answer_text = (resp.text or "").strip() or "I couldn't extract details from that screenshot."
+            total_ms = int((time.perf_counter() - started) * 1000)
+            yield _sse("token", {"conversationId": payload.conversationId, "messageId": payload.messageId, "delta": answer_text})
+            yield _sse(
+                "message_completed",
+                {
+                    "conversationId": payload.conversationId,
+                    "messageId": payload.messageId,
+                    "content": answer_text,
+                    "citations": [],
+                    "evidenceStatus": "vision_screenshot",
+                    "provider": "gemini",
+                    "model": vis_model,
+                    "usage": {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0},
+                    "latencyMs": total_ms,
+                    "firstTokenMs": total_ms,
+                },
+            )
+            return
+        except Exception as exc:
+            logger.warning("Vision screenshot analysis failed: %s", str(exc)[:180])
+            yield _sse("error", {"code": "VISION_FAILED", "message": f"Screenshot analysis failed: {str(exc)[:160]}"})
+            return
 
     try:
         raw_chain = get_llm_providers_chain(payload.provider)

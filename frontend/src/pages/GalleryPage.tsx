@@ -25,6 +25,7 @@ import {
   type ImageProviderId,
 } from '@/services/imageService';
 import type { GeneratedImagePayload } from '@/types/chat';
+import { copyImageDataUrlToClipboard } from '@/utils/clipboardImage';
 
 function downloadImage(image: GeneratedImagePayload) {
   const ext = image.mimeType.includes('png') ? 'png' : image.mimeType.includes('webp') ? 'webp' : 'jpg';
@@ -56,6 +57,7 @@ export function GalleryPage() {
 
   const [activeImage, setActiveImage] = useState<GeneratedImagePayload | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedImgState, setCopiedImgState] = useState<'idle' | 'copied' | 'failed'>('idle');
 
   const galleryQuery = useQuery({
     queryKey: ['image-gallery', page, search, providerFilter, favoritesOnly],
@@ -126,6 +128,16 @@ export function GalleryPage() {
     void navigator.clipboard?.writeText(img.prompt);
     setCopiedId(img.id ?? img.prompt);
     setTimeout(() => setCopiedId(null), 1500);
+  }
+
+  async function handleCopyImage(img: GeneratedImagePayload) {
+    try {
+      const ok = await copyImageDataUrlToClipboard(img.imageDataUrl);
+      setCopiedImgState(ok ? 'copied' : 'failed');
+    } catch {
+      setCopiedImgState('failed');
+    }
+    setTimeout(() => setCopiedImgState('idle'), 1800);
   }
 
   const images = galleryQuery.data?.data ?? [];
@@ -457,6 +469,22 @@ export function GalleryPage() {
                       {activeImage.isFavorite ? 'Favorited' : 'Favorite'}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyImage(activeImage)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#eceae6] px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-stone-50"
+                  >
+                    {copiedImgState === 'copied' ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <ImageIcon className="h-3.5 w-3.5" />
+                    )}
+                    {copiedImgState === 'copied'
+                      ? 'Image copied'
+                      : copiedImgState === 'failed'
+                        ? 'Copy failed'
+                        : 'Copy image'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleCopyPrompt(activeImage)}

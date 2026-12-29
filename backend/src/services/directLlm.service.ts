@@ -119,21 +119,35 @@ export function hasDirectLlmConfigured(): boolean {
   return getDirectLlmCandidates('auto').length > 0;
 }
 
+function splitDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
+  const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
+  if (!m?.[1] || !m[2]) return null;
+  return { mimeType: m[1], base64: m[2] };
+}
+
 async function streamOpenAiCompatible(
   cand: ProviderCandidate,
   history: DirectLlmMessage[],
   latestQuery: string,
   onDelta: (delta: string) => void,
   signal: AbortSignal,
+  imageDataUrl?: string,
 ): Promise<{ content: string; model: string; inputTokens: number; outputTokens: number; totalTokens: number; firstTokenMs: number }> {
   const started = performance.now();
+  const userContent =
+    imageDataUrl && cand.id !== 'groq'
+      ? [
+          { type: 'text', text: latestQuery },
+          { type: 'image_url', image_url: { url: imageDataUrl } },
+        ]
+      : latestQuery;
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT },
     ...history.slice(-12).map((m) => ({
       role: m.role === 'ASSISTANT' ? 'assistant' : 'user',
       content: m.content.slice(0, 2400),
     })),
-    { role: 'user', content: latestQuery },
+    { role: 'user', content: userContent },
   ];
 
   const isGptOss = cand.model.toLowerCase().includes('gpt-oss');
@@ -221,14 +235,22 @@ async function streamGeminiDirect(
   latestQuery: string,
   onDelta: (delta: string) => void,
   signal: AbortSignal,
+  imageDataUrl?: string,
 ): Promise<{ content: string; model: string; inputTokens: number; outputTokens: number; totalTokens: number; firstTokenMs: number }> {
   const started = performance.now();
+  const imgParts: Array<Record<string, unknown>> = [{ text: latestQuery }];
+  if (imageDataUrl) {
+    const parsedImg = splitDataUrl(imageDataUrl);
+    if (parsedImg) {
+      imgParts.push({ inline_data: { mime_type: parsedImg.mimeType, data: parsedImg.base64 } });
+    }
+  }
   const contents = [
     ...history.slice(-12).map((m) => ({
       role: m.role === 'ASSISTANT' ? 'model' : 'user',
       parts: [{ text: m.content.slice(0, 2400) }],
     })),
-    { role: 'user', parts: [{ text: latestQuery }] },
+    { role: 'user', parts: imgParts },
   ];
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cand.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(cand.apiKey)}`;
@@ -294,16 +316,29 @@ async function streamGeminiDirect(
   return { content, model: cand.model, inputTokens, outputTokens, totalTokens, firstTokenMs: firstTokenMs || Math.round(performance.now() - started) };
 }
 
+export function hasDirectVisionConfigured(): boolean {
+  return getDirectLlmCandidates('auto').some((c) => c.id !== 'groq');
+}
+
 export async function streamDirectLlm(opts: {
   history: DirectLlmMessage[];
   query: string;
   preferredProvider?: string;
+  imageDataUrl?: string;
   onDelta: (delta: string) => void;
   signal: AbortSignal;
 }): Promise<DirectStreamResult> {
-  const candidates = getDirectLlmCandidates(opts.preferredProvider);
+  const rawCandidates = getDirectLlmCandidates(opts.preferredProvider);
+  // Skip text-only Groq models when analyzing an attached screenshot
+  const candidates = opts.imageDataUrl
+    ? rawCandidates.filter((c) => c.id !== 'groq')
+    : rawCandidates;
   if (candidates.length === 0) {
-    throw new Error('No direct LLM keys configured on backend.');
+    throw new Error(
+      opts.imageDataUrl
+        ? 'No direct vision LLM key configured on backend.'
+        : 'No direct LLM keys configured on backend.',
+    );
   }
 
   const started = performance.now();
@@ -318,8 +353,8 @@ export async function streamDirectLlm(opts: {
     try {
       const res =
         cand.id === 'gemini'
-          ? await streamGeminiDirect(cand, opts.history, opts.query, wrappedDelta, opts.signal)
-          : await streamOpenAiCompatible(cand, opts.history, opts.query, wrappedDelta, opts.signal);
+          ? await streamGeminiDirect(cand, opts.history, opts.query, wrappedDelta, opts.signal, opts.imageDataUrl)
+          : await streamOpenAiCompatible(cand, opts.history, opts.query, wrappedDelta, opts.signal, opts.imageDataUrl);
       cooldowns.delete(`${cand.id}:${cand.model}`);
       return {
         ...res,

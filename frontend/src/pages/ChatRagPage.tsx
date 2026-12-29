@@ -7,6 +7,7 @@ import {
   Edit2,
   FileText,
   Image as ImageIcon,
+  ImagePlus,
   MessageSquarePlus,
   RotateCcw,
   Send,
@@ -36,11 +37,19 @@ import {
   type ImageProviderId,
 } from '@/services/imageService';
 import type { ChatMessageItem, MessageCitationItem } from '@/types/chat';
+import {
+  compressImageFile,
+  extractImageFilesFromDataTransfer,
+  formatBytesCompact,
+  type PastedScreenshot,
+} from '@/utils/clipboardImage';
 
 export function ChatRagPage() {
   const qc = useQueryClient();
   const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const screenshotInputRef = useRef<HTMLInputElement | null>(null);
+  const loadedConvRef = useRef<string | null>(null);
 
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
@@ -59,6 +68,36 @@ export function ChatRagPage() {
   const [selectedCitation, setSelectedCitation] = useState<MessageCitationItem | null>(null);
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
+  const [pastedShot, setPastedShot] = useState<PastedScreenshot | null>(null);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+
+  async function attachScreenshotFile(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Only image screenshots (PNG, JPG, WEBP) can be pasted here.');
+      return;
+    }
+    try {
+      const shot = await compressImageFile(file);
+      setPastedShot(shot);
+      setImageMode(false);
+      setError('');
+      setStatusNote(`Screenshot attached (${formatBytesCompact(shot.sizeBytes)}) — press Send to analyze.`);
+    } catch {
+      setError('Could not read pasted image. Try PNG, JPG, or WEBP.');
+    }
+  }
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const images = extractImageFilesFromDataTransfer(e.clipboardData?.items, e.clipboardData?.files);
+      if (images.length === 0) return;
+      e.preventDefault();
+      void attachScreenshotFile(images[0]);
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, []);
 
   const convsQuery = useQuery({
     queryKey: ['conversations'],
@@ -77,10 +116,12 @@ export function ChatRagPage() {
 
   useEffect(() => {
     if (!activeConvId) {
+      loadedConvRef.current = null;
       setMessages([]);
       return;
     }
-    if (streaming) return;
+    if (streaming || loadedConvRef.current === activeConvId) return;
+    loadedConvRef.current = activeConvId;
     fetchMessages(activeConvId)
       .then((data) => setMessages(data))
       .catch(() => setError('Failed to load conversation history.'));
@@ -154,11 +195,15 @@ export function ChatRagPage() {
     }
   }
 
-  async function sendPrompt(question: string) {
-    const trimmed = question.trim();
-    if (!trimmed || streaming) return;
+  async function sendPrompt(question: string, overrideImageUrl?: string) {
+    const shotDataUrl = overrideImageUrl ?? pastedShot?.dataUrl;
+    const raw = question.trim();
+    if ((!raw && !shotDataUrl) || streaming) return;
 
-    const imgPrompt = imageMode ? trimmed : detectImagePrompt(trimmed);
+    const trimmed =
+      raw || 'Analyze this screenshot carefully, extract key text or errors, and explain clearly.';
+
+    const imgPrompt = !shotDataUrl ? (imageMode ? trimmed : detectImagePrompt(trimmed)) : null;
     if (imgPrompt) {
       await sendImagePrompt(trimmed, imgPrompt);
       return;
@@ -166,8 +211,9 @@ export function ChatRagPage() {
 
     setError('');
     setInput('');
+    if (!overrideImageUrl) setPastedShot(null);
     setStreaming(true);
-    setStatusNote('Understanding context & rewriting query…');
+    setStatusNote(shotDataUrl ? 'Analyzing screenshot…' : 'Understanding context & rewriting query…');
 
     const tempUserId = `user-${Date.now()}`;
     const tempAssistantId = `asst-${Date.now()}`;
@@ -179,6 +225,7 @@ export function ChatRagPage() {
         conversationId: activeConvId ?? '',
         role: 'USER',
         content: trimmed,
+        attachedImageUrl: shotDataUrl,
         status: 'COMPLETED',
         citations: [],
       },
@@ -200,6 +247,7 @@ export function ChatRagPage() {
         {
           conversationId: activeConvId ?? undefined,
           content: trimmed,
+          imageDataUrl: shotDataUrl,
           mode,
           allowGeneralKnowledge: allowGeneral,
           provider: selectedProvider,
@@ -207,6 +255,7 @@ export function ChatRagPage() {
         controller.signal,
         {
           onConversationReady: ({ conversationId, messageId }) => {
+            loadedConvRef.current = conversationId;
             if (!activeConvId) setActiveConvId(conversationId);
             setMessages((prev) =>
               prev.map((m) => (m.id === tempAssistantId ? { ...m, id: messageId, conversationId } : m)),
@@ -319,7 +368,7 @@ export function ChatRagPage() {
 
   function handleRegenerate() {
     const lastUser = [...messages].reverse().find((m) => m.role === 'USER');
-    if (lastUser) void sendPrompt(lastUser.content);
+    if (lastUser) void sendPrompt(lastUser.content, lastUser.attachedImageUrl);
   }
 
   function handleSubmit(e: FormEvent) {
@@ -335,9 +384,11 @@ export function ChatRagPage() {
           <button
             type="button"
             onClick={() => {
+              loadedConvRef.current = null;
               setActiveConvId(null);
               setMessages([]);
               setSelectedCitation(null);
+              setPastedShot(null);
               setError('');
             }}
             className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-brand-600 px-3 py-2 text-xs font-semibold text-white hover:bg-brand-500"
@@ -457,7 +508,16 @@ export function ChatRagPage() {
                     <MarkdownRenderer content={msg.content || (msg.status === 'STREAMING' ? '…' : '')} />
                   )
                 ) : (
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
+                  <div className="space-y-2">
+                    {msg.attachedImageUrl && (
+                      <img
+                        src={msg.attachedImageUrl}
+                        alt="Attached screenshot"
+                        className="max-h-56 max-w-full rounded-xl border border-white/15 bg-black/20 object-contain"
+                      />
+                    )}
+                    <p className="whitespace-pre-wrap">{msg.content}</p>
+                  </div>
                 )}
 
                 {msg.citations && msg.citations.length > 0 && (
@@ -521,7 +581,75 @@ export function ChatRagPage() {
         {/* Attach Bar + Composer */}
         <div className="border-t border-slate-800 p-3 space-y-2 bg-slate-900/70">
           <DocumentUploadDropzone compact onUploaded={() => setError('')} />
-          <form onSubmit={handleSubmit} className="flex flex-wrap gap-2 items-center">
+          <form
+            onSubmit={handleSubmit}
+            onDragOver={(e) => {
+              const hasImage = Array.from(e.dataTransfer?.items ?? []).some(
+                (item) => item.kind === 'file' && item.type.startsWith('image/'),
+              );
+              if (hasImage) {
+                e.preventDefault();
+                setIsDraggingOver(true);
+              }
+            }}
+            onDragLeave={() => setIsDraggingOver(false)}
+            onDrop={(e) => {
+              const images = extractImageFilesFromDataTransfer(e.dataTransfer?.items, e.dataTransfer?.files);
+              setIsDraggingOver(false);
+              if (images.length === 0) return;
+              e.preventDefault();
+              void attachScreenshotFile(images[0]);
+            }}
+            className={`space-y-2 rounded-xl transition ${
+              isDraggingOver ? 'border-2 border-dashed border-amber-500 bg-amber-500/10 p-2' : ''
+            }`}
+          >
+            {pastedShot && (
+              <div className="flex items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2">
+                <img
+                  src={pastedShot.dataUrl}
+                  alt={pastedShot.name}
+                  className="h-12 w-12 shrink-0 rounded-md border border-amber-500/30 bg-slate-950 object-cover"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-semibold text-white">{pastedShot.name}</p>
+                  <p className="text-[11px] text-amber-300">
+                    {formatBytesCompact(pastedShot.sizeBytes)} • Ready for Vision AI
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPastedShot(null);
+                    setStatusNote('');
+                  }}
+                  className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  title="Remove screenshot"
+                  aria-label="Remove screenshot"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2 items-center">
+              <input
+                ref={screenshotInputRef}
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp"
+                className="hidden"
+                onChange={(e) => {
+                  void attachScreenshotFile(e.target.files?.[0]);
+                  e.target.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => screenshotInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2.5 text-xs font-medium text-slate-200 hover:bg-slate-800 transition"
+                title="Attach or Ctrl+V paste a screenshot for Vision AI"
+              >
+                <ImagePlus className="h-3.5 w-3.5" /> Screenshot
+              </button>
             <button
               type="button"
               onClick={() => setImageMode((v) => !v)}
@@ -592,9 +720,11 @@ export function ChatRagPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={
-                imageMode
-                  ? 'Describe the image to generate…'
-                  : 'Ask a question, follow-up, or "image banao …"'
+                pastedShot
+                  ? 'Ask about this screenshot (or press Send to analyze)…'
+                  : imageMode
+                    ? 'Describe the image to generate…'
+                    : 'Ask a question, press Ctrl+V to paste a screenshot, or "image banao …"'
               }
               className="flex-1 min-w-[200px] rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white focus:border-brand-500 focus:outline-none"
             />
@@ -609,12 +739,13 @@ export function ChatRagPage() {
             ) : (
               <button
                 type="submit"
-                disabled={!input.trim()}
+                disabled={!input.trim() && !pastedShot}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-brand-500 disabled:opacity-50"
               >
                 <Send className="h-4 w-4" /> Send
               </button>
             )}
+            </div>
           </form>
         </div>
       </section>

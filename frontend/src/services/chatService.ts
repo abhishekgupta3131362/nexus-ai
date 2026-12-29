@@ -72,6 +72,7 @@ export async function streamChatMessage(
     mode: 'hybrid' | 'semantic' | 'keyword';
     allowGeneralKnowledge: boolean;
     provider?: 'auto' | 'gemini' | 'groq' | 'grok' | 'openrouter' | 'openai';
+    imageDataUrl?: string;
   },
   signal: AbortSignal,
   handlers: StreamHandlers,
