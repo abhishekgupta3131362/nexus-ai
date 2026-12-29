@@ -50,6 +50,45 @@ export interface GeneratedPdfPayload {
   engine: 'jspdf' | 'pdfkit';
 }
 
+export interface CouncilModelResult {
+  id: string;
+  roleLabel: string;
+  provider: string;
+  model: string;
+  content: string;
+  latencyMs: number;
+  totalTokens: number;
+  error?: string;
+}
+
+export interface CouncilEvaluationScore {
+  index: number;
+  clarity: number;
+  accuracy: number;
+  completeness: number;
+  total: number;
+  note: string;
+}
+
+export interface MultiModelCouncilPayload {
+  conversationId: string;
+  messageId: string;
+  taskRoute: {
+    taskType: string;
+    label: string;
+    reason: string;
+  };
+  results: CouncilModelResult[];
+  evaluation: {
+    winnerIndex: number;
+    evaluatorModel: string;
+    summary: string;
+    scores: CouncilEvaluationScore[];
+    unifiedAnswer: string;
+  };
+  totalLatencyMs: number;
+}
+
 export interface ChatMessageItem {
   id: string;
   conversationId: string;
@@ -68,5 +107,6 @@ export interface ChatMessageItem {
   citations: MessageCitationItem[];
   generatedImage?: GeneratedImagePayload;
   generatedPdf?: GeneratedPdfPayload;
+  council?: MultiModelCouncilPayload;
   attachedImageUrl?: string;
 }

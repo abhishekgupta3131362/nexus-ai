@@ -5,7 +5,19 @@ import { getEnv } from '../config/env.js';
 import type { Logger } from '../config/logger.js';
 import { AppError } from '../middleware/errors.js';
 import type { CacheService } from '../services/cache.service.js';
-import { hasDirectLlmConfigured, hasDirectVisionConfigured, streamDirectLlm } from '../services/directLlm.service.js';
+import {
+  classifyTaskRoute,
+  hasDirectLlmConfigured,
+  hasDirectVisionConfigured,
+  runMultiModelCouncil,
+  streamDirectLlm,
+} from '../services/directLlm.service.js';
+
+const compareChatSchema = z.object({
+  conversationId: z.string().uuid().optional(),
+  content: z.string().trim().min(1).max(4000),
+  maxModels: z.coerce.number().int().min(2).max(3).default(3),
+});
 
 const streamChatSchema = z.object({
   conversationId: z.string().uuid().optional(),
@@ -98,6 +110,95 @@ export function createChatRouter(
         outputTokens: agg._sum.outputTokens ?? 0,
         totalTokens: agg._sum.totalTokens ?? 0,
         estimatedCostUsd: agg._sum.estimatedCost ?? 0,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/compare', requirePermission('document:read'), async (req, res, next) => {
+    try {
+      const parsed = compareChatSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid comparison request', parsed.error.flatten());
+      }
+
+      const orgId = req.auth!.organizationId!;
+      const userId = req.auth!.userId;
+      const conv = parsed.data.conversationId
+        ? await prisma.conversation.findFirst({
+            where: { id: parsed.data.conversationId, organizationId: orgId, userId, deletedAt: null },
+          })
+        : await prisma.conversation.create({
+            data: { organizationId: orgId, userId, title: `Council: ${parsed.data.content.slice(0, 72)}` },
+          });
+
+      if (!conv) {
+        throw new AppError(404, 'CONVERSATION_NOT_FOUND', 'Conversation not found');
+      }
+
+      const priorMessages = await prisma.message.findMany({
+        where: { conversationId: conv.id, status: 'COMPLETED' },
+        orderBy: { sequenceNumber: 'desc' },
+        take: 10,
+      });
+      priorMessages.reverse();
+
+      const lastSeq = await prisma.message.aggregate({
+        where: { conversationId: conv.id },
+        _max: { sequenceNumber: true },
+      });
+      const nextSeq = (lastSeq._max.sequenceNumber ?? 0) + 1;
+
+      await prisma.message.create({
+        data: {
+          conversationId: conv.id,
+          role: 'USER',
+          content: parsed.data.content,
+          status: 'COMPLETED',
+          sequenceNumber: nextSeq,
+        },
+      });
+
+      const council = await runMultiModelCouncil({
+        history: priorMessages.map((m) => ({
+          role: m.role as 'USER' | 'ASSISTANT' | 'SYSTEM' | 'TOOL',
+          content: m.content,
+        })),
+        query: parsed.data.content,
+        maxModels: parsed.data.maxModels,
+        signal: AbortSignal.timeout(60_000),
+      });
+
+      const assistantMsg = await prisma.message.create({
+        data: {
+          conversationId: conv.id,
+          role: 'ASSISTANT',
+          content: council.evaluation.unifiedAnswer,
+          status: 'COMPLETED',
+          sequenceNumber: nextSeq + 1,
+          modelProvider: 'council',
+          modelName: `multi-model (${council.results.filter((r) => r.content).length})`,
+          latencyMs: council.totalLatencyMs,
+          evidenceStatus: 'multi_model_consensus',
+        },
+      });
+
+      await prisma.conversation.update({
+        where: { id: conv.id },
+        data: { lastMessageAt: new Date() },
+      });
+      if (cache) {
+        await Promise.all([
+          cache.bumpVersion(`convs:${orgId}:${userId}`),
+          cache.bumpVersion(`msgs:${conv.id}`),
+        ]);
+      }
+
+      res.status(200).json({
+        conversationId: conv.id,
+        messageId: assistantMsg.id,
+        ...council,
       });
     } catch (err) {
       next(err);
@@ -332,7 +433,11 @@ export function createChatRouter(
     };
 
     try {
+      const taskRoute = classifyTaskRoute(parsed.data.content);
       if (useDirectFastPath) {
+        if (!parsed.data.provider || parsed.data.provider === 'auto') {
+          writeSse(res, 'status', { message: `Auto-routed: ${taskRoute.label}` });
+        }
         let directEmitted = false;
         try {
           const directRes = await streamDirectLlm({

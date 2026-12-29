@@ -1,12 +1,41 @@
+import crypto from 'node:crypto';
 /**
  * Zero-dependency fast-path LLM streamer inside Node.js Backend.
  * Eliminates the cross-container Python hop (and Render cold-start hangs) when:
  *   1) The organization has zero document chunks indexed, OR
  *   2) The Python AI service is asleep/unreachable.
  *
- * Activates automatically whenever GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY,
- * or OPENAI_API_KEY is present on the backend service.
+ * Also powers Task-Aware Auto Model Selection and optional Multi-Model Council
+ * comparison + evaluator synthesis.
  */
+
+export type TaskRouteType = 'coding' | 'math_reasoning' | 'diagram' | 'creative' | 'fast_qa' | 'general';
+
+export interface TaskRouteInfo {
+  taskType: TaskRouteType;
+  label: string;
+  reason: string;
+}
+
+export function classifyTaskRoute(query: string): TaskRouteInfo {
+  const q = query.trim().toLowerCase();
+  if (/\b(flowchart|diagram|mermaid|sequence diagram|er diagram|architecture diagram|state machine|mindmap|d2|plantuml)\b/.test(q)) {
+    return { taskType: 'diagram', label: 'Diagram & Architecture', reason: 'Selected high-structure model for valid diagram markup.' };
+  }
+  if (/\b(code|bug|error|typescript|javascript|python|react|sql|api|function|refactor|compile|docker|regex|algorithm|scalable|system design|architecture)\b/.test(q) || q.includes('```')) {
+    return { taskType: 'coding', label: 'Code & System Design', reason: 'Selected strongest reasoning model for engineering & code.' };
+  }
+  if (/\b(prove|theorem|integral|derivative|equation|formula|matrix|probability|calculate|solve|physics|newton|trigonometr|algebra|calculus)\b/.test(q)) {
+    return { taskType: 'math_reasoning', label: 'Math & Reasoning', reason: 'Selected high-accuracy reasoning model for step-by-step math.' };
+  }
+  if (/\b(write a story|poem|essay|tagline|slogan|script|creative|email draft|blog post|linkedin post|caption|pitch)\b/.test(q)) {
+    return { taskType: 'creative', label: 'Creative & Writing', reason: 'Selected expressive model for polished writing.' };
+  }
+  if (q.length <= 48 && !/\b(explain|compare|detail|design|analyze|comprehensive|step by step)\b/.test(q)) {
+    return { taskType: 'fast_qa', label: 'Fast Q&A', reason: 'Selected lowest-latency model for quick direct replies.' };
+  }
+  return { taskType: 'general', label: 'General Knowledge', reason: 'Balanced default model routing.' };
+}
 
 export interface DirectLlmMessage {
   role: 'SYSTEM' | 'USER' | 'ASSISTANT' | 'TOOL';
@@ -60,7 +89,7 @@ function coolDownFor(id: string, errText: string): void {
 
 const GROQ_FALLBACK_MODELS = ['openai/gpt-oss-120b', 'llama-3.1-8b-instant'];
 
-export function getDirectLlmCandidates(preferred?: string): ProviderCandidate[] {
+export function getDirectLlmCandidates(preferred?: string, queryForRouting?: string): ProviderCandidate[] {
   const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY || '').trim();
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const openrouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
@@ -68,8 +97,14 @@ export function getDirectLlmCandidates(preferred?: string): ProviderCandidate[] 
   const groqBase = (process.env.GROK_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
   const primaryGroqModel = (process.env.GROK_MODEL || 'openai/gpt-oss-120b').trim();
 
+  const route = queryForRouting ? classifyTaskRoute(queryForRouting) : null;
+  const groqOrder =
+    route?.taskType === 'fast_qa'
+      ? ['llama-3.1-8b-instant', primaryGroqModel]
+      : [primaryGroqModel, ...GROQ_FALLBACK_MODELS.filter((m) => m !== primaryGroqModel)];
+
   const groqCandidates: ProviderCandidate[] = groqKey
-    ? [primaryGroqModel, ...GROQ_FALLBACK_MODELS.filter((m) => m !== primaryGroqModel)].map((model) => ({
+    ? [...new Set(groqOrder)].map((model) => ({
         id: 'groq' as const,
         apiKey: groqKey,
         model,
@@ -98,6 +133,15 @@ export function getDirectLlmCandidates(preferred?: string): ProviderCandidate[] 
   };
 
   const choice = (preferred || 'auto').toLowerCase();
+  const autoOrder =
+    route?.taskType === 'creative'
+      ? ['gemini', 'openai', 'groq', 'openrouter']
+      : route?.taskType === 'math_reasoning'
+        ? ['groq', 'gemini', 'openai', 'openrouter']
+        : route?.taskType === 'coding' || route?.taskType === 'diagram'
+          ? ['groq', 'openai', 'gemini', 'openrouter']
+          : ['groq', 'gemini', 'openrouter', 'openai'];
+
   const order =
     choice === 'groq' || choice === 'grok' || choice === 'xai'
       ? ['groq', 'gemini', 'openrouter', 'openai']
@@ -107,7 +151,7 @@ export function getDirectLlmCandidates(preferred?: string): ProviderCandidate[] 
           ? ['openrouter', 'groq', 'gemini', 'openai']
           : choice === 'openai'
             ? ['openai', 'groq', 'gemini', 'openrouter']
-            : ['groq', 'gemini', 'openrouter', 'openai'];
+            : autoOrder;
 
   const configured = order.flatMap((id) => all[id] ?? []);
 
@@ -334,7 +378,7 @@ export async function streamDirectLlm(opts: {
   onDelta: (delta: string) => void;
   signal: AbortSignal;
 }): Promise<DirectStreamResult> {
-  const rawCandidates = getDirectLlmCandidates(opts.preferredProvider);
+  const rawCandidates = getDirectLlmCandidates(opts.preferredProvider, opts.query);
   // Skip text-only Groq models when analyzing an attached screenshot
   const candidates = opts.imageDataUrl
     ? rawCandidates.filter((c) => c.id !== 'groq')
@@ -377,4 +421,259 @@ export async function streamDirectLlm(opts: {
   }
 
   throw new Error(errors.join(' | ') || 'All direct LLM providers failed.');
+}
+
+export interface CouncilModelResult {
+  id: string;
+  roleLabel: string;
+  provider: string;
+  model: string;
+  content: string;
+  latencyMs: number;
+  totalTokens: number;
+  error?: string;
+}
+
+export interface CouncilEvaluationScore {
+  index: number;
+  clarity: number;
+  accuracy: number;
+  completeness: number;
+  total: number;
+  note: string;
+}
+
+export interface MultiModelCouncilResponse {
+  taskRoute: TaskRouteInfo;
+  results: CouncilModelResult[];
+  evaluation: {
+    winnerIndex: number;
+    evaluatorModel: string;
+    summary: string;
+    scores: CouncilEvaluationScore[];
+    unifiedAnswer: string;
+  };
+  totalLatencyMs: number;
+}
+
+const COUNCIL_ROLES = [
+  {
+    label: 'Primary Architect',
+    instruction:
+      'Focus on delivering the strongest, clearest, best-structured primary solution with concrete steps and crisp Markdown.',
+  },
+  {
+    label: 'Critical Reviewer',
+    instruction:
+      'Focus on reviewing edge cases, risks, failure modes, security, scalability bottlenecks, and practical optimizations.',
+  },
+  {
+    label: 'Alternative Strategist',
+    instruction:
+      'Focus on proposing strong alternative approaches, trade-offs, simpler/cheaper options, and real-world recommendations.',
+  },
+];
+
+async function runSingleCandidate(
+  cand: ProviderCandidate,
+  history: DirectLlmMessage[],
+  prompt: string,
+  signal: AbortSignal,
+): Promise<{ content: string; model: string; totalTokens: number; latencyMs: number }> {
+  const started = performance.now();
+  let content = '';
+  let totalTokens = 0;
+  let model = cand.model;
+  const noop = () => undefined;
+  const res =
+    cand.id === 'gemini'
+      ? await streamGeminiDirect(cand, history, prompt, noop, signal)
+      : await streamOpenAiCompatible(cand, history, prompt, noop, signal);
+  content = res.content;
+  totalTokens = res.totalTokens;
+  model = res.model;
+  return { content, model, totalTokens, latencyMs: Math.round(performance.now() - started) };
+}
+
+/**
+ * Optional Multi-Model Intelligence Council:
+ * Runs 2-3 real distinct configured models in parallel with specialized lenses,
+ * then invokes an evaluator pass to score answers, pick the best one, and
+ * synthesize one unified answer.
+ */
+export async function runMultiModelCouncil(opts: {
+  history: DirectLlmMessage[];
+  query: string;
+  maxModels?: number;
+  signal: AbortSignal;
+}): Promise<MultiModelCouncilResponse> {
+  const startedAll = performance.now();
+  const taskRoute = classifyTaskRoute(opts.query);
+  const allCandidates = getDirectLlmCandidates('auto', opts.query);
+  if (allCandidates.length === 0) {
+    throw new Error('No direct LLM keys configured on backend for Multi-Model Comparison.');
+  }
+
+  const limit = Math.min(3, Math.max(2, opts.maxModels ?? 3));
+  // Prefer distinct providers first; then fill remaining slots with distinct model IDs
+  const chosen: ProviderCandidate[] = [];
+  const seenProviders = new Set<string>();
+  const seenModels = new Set<string>();
+  for (const c of allCandidates) {
+    if (chosen.length >= limit) break;
+    if (!seenProviders.has(c.id)) {
+      chosen.push(c);
+      seenProviders.add(c.id);
+      seenModels.add(`${c.id}:${c.model}`);
+    }
+  }
+  for (const c of allCandidates) {
+    if (chosen.length >= limit) break;
+    const key = `${c.id}:${c.model}`;
+    if (!seenModels.has(key)) {
+      chosen.push(c);
+      seenModels.add(key);
+    }
+  }
+
+  const settled = await Promise.allSettled(
+    chosen.map((cand, idx) => {
+      const role = COUNCIL_ROLES[idx] ?? COUNCIL_ROLES[0]!;
+      const specializedQuery = `[Role: ${role.label}] ${role.instruction}\n\nUser request:\n${opts.query}`;
+      return runSingleCandidate(cand, opts.history, specializedQuery, opts.signal);
+    }),
+  );
+
+  const results: CouncilModelResult[] = chosen.map((cand, idx) => {
+    const role = COUNCIL_ROLES[idx] ?? COUNCIL_ROLES[0]!;
+    const outcome = settled[idx]!;
+    if (outcome.status === 'fulfilled') {
+      return {
+        id: crypto.randomUUID(),
+        roleLabel: role.label,
+        provider: cand.id,
+        model: outcome.value.model,
+        content: outcome.value.content,
+        latencyMs: outcome.value.latencyMs,
+        totalTokens: outcome.value.totalTokens,
+      };
+    }
+    const errMsg = outcome.reason instanceof Error ? outcome.reason.message : 'Model failed';
+    coolDownFor(`${cand.id}:${cand.model}`, errMsg);
+    return {
+      id: crypto.randomUUID(),
+      roleLabel: role.label,
+      provider: cand.id,
+      model: cand.model,
+      content: '',
+      latencyMs: 0,
+      totalTokens: 0,
+      error: errMsg.slice(0, 140),
+    };
+  });
+
+  const successful = results
+    .map((r, index) => ({ r, index }))
+    .filter(({ r }) => r.content.trim().length > 0);
+
+  if (successful.length === 0) {
+    throw new Error('All comparison models failed. Please wait a moment and try again.');
+  }
+
+  // Fallback scores if evaluator JSON fails or only 1 model succeeded
+  const fallbackScores: CouncilEvaluationScore[] = results.map((r, index) => {
+    if (!r.content.trim()) {
+      return { index, clarity: 0, accuracy: 0, completeness: 0, total: 0, note: 'Failed to respond.' };
+    }
+    const lenBoost = Math.min(2, Math.floor(r.content.length / 600));
+    return {
+      index,
+      clarity: 7 + (lenBoost > 0 ? 1 : 0),
+      accuracy: 8,
+      completeness: 7 + lenBoost,
+      total: 22 + lenBoost + (lenBoost > 0 ? 1 : 0),
+      note: `${r.roleLabel} perspective completed cleanly.`,
+    };
+  });
+  const bestFallback = successful[0]!;
+
+  let winnerIndex = bestFallback.index;
+  let evaluatorModel = 'heuristic-fallback';
+  let summary = `Compared ${successful.length} model(s). Selected ${bestFallback.r.provider} (${bestFallback.r.model}) as primary winner.`;
+  let scores = fallbackScores;
+  let unifiedAnswer = bestFallback.r.content;
+
+  if (successful.length >= 2) {
+    const evalCand = allCandidates[0]!;
+    const evalPrompt = [
+      'You are an impartial AI Evaluator & Synthesizer.',
+      `User question: "${opts.query}"`,
+      '',
+      'Evaluate these candidate answers strictly by returning ONLY valid JSON matching this schema (no markdown fences):',
+      '{"winnerIndex":0,"summary":"1-2 sentence explanation","scores":[{"index":0,"clarity":8,"accuracy":9,"completeness":8,"total":25,"note":"short note"}],"unifiedAnswer":"One crisp, comprehensive Markdown answer combining the strongest verified points, review warnings, and best alternative trade-offs."}',
+      '',
+      ...successful.map(
+        ({ r, index }) =>
+          `--- CANDIDATE index=${index} (${r.roleLabel} | ${r.provider}/${r.model}) ---\n${r.content.slice(0, 2200)}`,
+      ),
+    ].join('\n');
+
+    try {
+      const evalRes = await runSingleCandidate(evalCand, [], evalPrompt, opts.signal);
+      evaluatorModel = `${evalCand.id}/${evalRes.model}`;
+      const jsonMatch = /\{[\s\S]*\}/.exec(evalRes.content);
+      if (jsonMatch?.[0]) {
+        const parsed = JSON.parse(jsonMatch[0]) as {
+          winnerIndex?: number;
+          summary?: string;
+          scores?: CouncilEvaluationScore[];
+          unifiedAnswer?: string;
+        };
+        if (
+          typeof parsed.winnerIndex === 'number' &&
+          results[parsed.winnerIndex]?.content.trim()
+        ) {
+          winnerIndex = parsed.winnerIndex;
+        }
+        if (typeof parsed.summary === 'string' && parsed.summary.trim()) {
+          summary = parsed.summary.trim();
+        }
+        if (Array.isArray(parsed.scores) && parsed.scores.length > 0) {
+          scores = results.map((_, idx) => {
+            const found = parsed.scores?.find((s) => s.index === idx);
+            if (!found) return fallbackScores[idx]!;
+            const clarity = Math.min(10, Math.max(0, Number(found.clarity) || 0));
+            const accuracy = Math.min(10, Math.max(0, Number(found.accuracy) || 0));
+            const completeness = Math.min(10, Math.max(0, Number(found.completeness) || 0));
+            return {
+              index: idx,
+              clarity,
+              accuracy,
+              completeness,
+              total: Number(found.total) || clarity + accuracy + completeness,
+              note: String(found.note || '').slice(0, 140),
+            };
+          });
+        }
+        if (typeof parsed.unifiedAnswer === 'string' && parsed.unifiedAnswer.trim().length > 40) {
+          unifiedAnswer = parsed.unifiedAnswer.trim();
+        }
+      }
+    } catch {
+      // Keep heuristic fallback cleanly
+    }
+  }
+
+  return {
+    taskRoute,
+    results,
+    evaluation: {
+      winnerIndex,
+      evaluatorModel,
+      summary,
+      scores,
+      unifiedAnswer,
+    },
+    totalLatencyMs: Math.round(performance.now() - startedAll),
+  };
 }

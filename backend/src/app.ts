@@ -20,7 +20,11 @@ import { createAgentExecutionsRouter } from './routes/agentExecutions.routes.js'
 import { createAgentsRouter } from './routes/agents.routes.js';
 import { createAuthRouter } from './routes/auth.routes.js';
 import { createChatRouter } from './routes/chat.routes.js';
-import { createConversationsRouter, createMessagesRouter } from './routes/conversations.routes.js';
+import {
+  createConversationsRouter,
+  createMessagesRouter,
+  createSharedConversationsPublicRouter,
+} from './routes/conversations.routes.js';
 import { createDocumentsRouter } from './routes/documents.routes.js';
 import { createHealthRouter, type HealthDependencies } from './routes/health.js';
 import { createImagesRouter } from './routes/images.routes.js';
@@ -109,6 +113,8 @@ export function createApp({
 
   // Public opaque-token PDF download links (1h TTL, 144-bit token)
   app.use('/api/v1/pdf', createPdfPublicRouter());
+  // Public read-only shared conversation snapshots (7-day TTL, 144-bit token)
+  app.use('/api/v1/shared-chats', createSharedConversationsPublicRouter());
 
   // Phase 3 Auth, Users & Multi-Tenant Organizations
   if (prisma) {

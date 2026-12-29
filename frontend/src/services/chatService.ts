@@ -1,10 +1,50 @@
 import { apiClient, authenticatedFetch } from '@/services/apiClient';
-import type { ChatMessageItem, ConversationItem, MessageCitationItem } from '@/types/chat';
+import type {
+  ChatMessageItem,
+  ConversationItem,
+  MessageCitationItem,
+  MultiModelCouncilPayload,
+} from '@/types/chat';
 import { envConfig } from '@/utils/env';
 
-export async function listConversations(): Promise<ConversationItem[]> {
-  const { data } = await apiClient.get<{ data: ConversationItem[] }>('/conversations');
+export async function listConversations(search?: string): Promise<ConversationItem[]> {
+  const { data } = await apiClient.get<{ data: ConversationItem[] }>('/conversations', {
+    params: search?.trim() ? { search: search.trim() } : undefined,
+  });
   return data.data;
+}
+
+export async function branchConversation(
+  id: string,
+  upToSequenceNumber?: number,
+  title?: string,
+): Promise<ConversationItem> {
+  const { data } = await apiClient.post<ConversationItem>(`/conversations/${id}/branch`, {
+    ...(upToSequenceNumber ? { upToSequenceNumber } : {}),
+    ...(title ? { title } : {}),
+  });
+  return data;
+}
+
+export async function shareConversation(
+  id: string,
+): Promise<{ token: string; shareUrl: string; expiresAt: string }> {
+  const { data } = await apiClient.post<{ token: string; shareUrl: string; expiresAt: string }>(
+    `/conversations/${id}/share`,
+    {},
+  );
+  return data;
+}
+
+export async function runMultiModelCompare(input: {
+  conversationId?: string;
+  content: string;
+  maxModels?: 2 | 3;
+}): Promise<MultiModelCouncilPayload> {
+  const { data } = await apiClient.post<MultiModelCouncilPayload>('/chat/compare', input, {
+    timeout: 65_000,
+  });
+  return data;
 }
 
 export async function createConversation(title?: string): Promise<ConversationItem> {
