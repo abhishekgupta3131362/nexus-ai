@@ -351,7 +351,15 @@ export function createChatRouter(
       }
 
       if (!upstream.ok || !upstream.body) {
-        throw new Error(`AI streaming service returned ${upstream.status}`);
+        const errBody = await upstream.text().catch(() => '');
+        let detail = errBody.replace(/\s+/g, ' ').slice(0, 180);
+        try {
+          const parsedErr = JSON.parse(errBody) as { detail?: string };
+          if (parsedErr.detail) detail = parsedErr.detail;
+        } catch {
+          // keep raw snippet
+        }
+        throw new Error(`AI service HTTP ${upstream.status}${detail ? `: ${detail}` : ''}`);
       }
 
       const reader = upstream.body.getReader();
@@ -502,14 +510,14 @@ export function createChatRouter(
             );
           }
         }
+        const reason = err instanceof Error ? err.message.replace(/\s+/g, ' ').slice(0, 220) : 'unknown error';
         await prisma.message.update({
           where: { id: assistantMsg.id },
-          data: { status: 'FAILED', content: 'Streaming error occurred.' },
+          data: { status: 'FAILED', content: `Streaming error: ${reason}` },
         });
         writeSse(res, 'error', {
           code: 'STREAM_FAILED',
-          message:
-            'AI service is waking up or unreachable right now. Wait a few seconds and try again (or add GROQ_API_KEY on nexus-ai-backend for instant direct replies).',
+          message: `Stream error — ${reason}`,
         });
       }
     } finally {
