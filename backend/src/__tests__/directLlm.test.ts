@@ -17,9 +17,14 @@ describe('directLlm fast-path selector', () => {
     expect(hasDirectLlmConfigured()).toBe(true);
     expect(getDirectLlmCandidates('auto').map((c) => c.id)).toEqual([
       'groq',
+      'groq',
       'gemini',
       'openrouter',
       'openai',
+    ]);
+    expect(getDirectLlmCandidates('auto').slice(0, 2).map((c) => c.model)).toEqual([
+      'openai/gpt-oss-120b',
+      'llama-3.1-8b-instant',
     ]);
     expect(getDirectLlmCandidates('openrouter').map((c) => c.id)[0]).toBe('openrouter');
   });

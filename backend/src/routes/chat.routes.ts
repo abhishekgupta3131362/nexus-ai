@@ -274,42 +274,55 @@ export function createChatRouter(
 
     try {
       if (useDirectFastPath) {
-        const directRes = await streamDirectLlm({
-          history: priorMessages.map((m) => ({ role: m.role as 'USER' | 'ASSISTANT' | 'SYSTEM' | 'TOOL', content: m.content })),
-          query: parsed.data.content,
-          preferredProvider: parsed.data.provider,
-          signal: abortController.signal,
-          onDelta: (delta) => {
-            writeSse(res, 'token', { conversationId: conv.id, messageId: assistantMsg.id, delta });
-          },
-        });
-        await persistCompletedMessage(directRes.content, {
-          provider: directRes.provider,
-          model: directRes.model,
-          inputTokens: directRes.inputTokens,
-          outputTokens: directRes.outputTokens,
-          totalTokens: directRes.totalTokens,
-          latencyMs: directRes.latencyMs,
-          firstTokenMs: directRes.firstTokenMs,
-          evidenceStatus: 'general_fast_path',
-        });
-        writeSse(res, 'message_completed', {
-          conversationId: conv.id,
-          messageId: assistantMsg.id,
-          content: directRes.content,
-          citations: [],
-          evidenceStatus: 'general_fast_path',
-          provider: directRes.provider,
-          model: directRes.model,
-          usage: {
+        let directEmitted = false;
+        try {
+          const directRes = await streamDirectLlm({
+            history: priorMessages.map((m) => ({
+              role: m.role as 'USER' | 'ASSISTANT' | 'SYSTEM' | 'TOOL',
+              content: m.content,
+            })),
+            query: parsed.data.content,
+            preferredProvider: parsed.data.provider,
+            signal: abortController.signal,
+            onDelta: (delta) => {
+              directEmitted = true;
+              writeSse(res, 'token', { conversationId: conv.id, messageId: assistantMsg.id, delta });
+            },
+          });
+          await persistCompletedMessage(directRes.content, {
+            provider: directRes.provider,
+            model: directRes.model,
             inputTokens: directRes.inputTokens,
             outputTokens: directRes.outputTokens,
             totalTokens: directRes.totalTokens,
-          },
-          latencyMs: directRes.latencyMs,
-          firstTokenMs: directRes.firstTokenMs,
-        });
-        return;
+            latencyMs: directRes.latencyMs,
+            firstTokenMs: directRes.firstTokenMs,
+            evidenceStatus: 'general_fast_path',
+          });
+          writeSse(res, 'message_completed', {
+            conversationId: conv.id,
+            messageId: assistantMsg.id,
+            content: directRes.content,
+            citations: [],
+            evidenceStatus: 'general_fast_path',
+            provider: directRes.provider,
+            model: directRes.model,
+            usage: {
+              inputTokens: directRes.inputTokens,
+              outputTokens: directRes.outputTokens,
+              totalTokens: directRes.totalTokens,
+            },
+            latencyMs: directRes.latencyMs,
+            firstTokenMs: directRes.firstTokenMs,
+          });
+          return;
+        } catch (directErr) {
+          if (abortController.signal.aborted || directEmitted) throw directErr;
+          logger.warn(
+            { err: directErr instanceof Error ? directErr.message : 'unknown' },
+            'Direct LLM fast-path failed; falling back to AI service',
+          );
+        }
       }
 
       // Inform UI immediately if Python AI service takes >1.8s (e.g. Render free-tier cold start)

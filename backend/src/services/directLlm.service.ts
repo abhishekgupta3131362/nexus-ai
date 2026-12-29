@@ -55,35 +55,43 @@ function coolDownFor(id: string, errText: string): void {
   }
 }
 
+const GROQ_FALLBACK_MODELS = ['openai/gpt-oss-120b', 'llama-3.1-8b-instant'];
+
 export function getDirectLlmCandidates(preferred?: string): ProviderCandidate[] {
   const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY || '').trim();
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const openrouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
   const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+  const groqBase = (process.env.GROK_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
+  const primaryGroqModel = (process.env.GROK_MODEL || 'openai/gpt-oss-120b').trim();
 
-  const all: Record<string, ProviderCandidate | null> = {
-    groq: groqKey
-      ? {
-          id: 'groq',
-          apiKey: groqKey,
-          model: (process.env.GROK_MODEL || 'openai/gpt-oss-120b').trim(),
-          baseUrl: (process.env.GROK_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, ''),
-        }
-      : null,
+  const groqCandidates: ProviderCandidate[] = groqKey
+    ? [primaryGroqModel, ...GROQ_FALLBACK_MODELS.filter((m) => m !== primaryGroqModel)].map((model) => ({
+        id: 'groq' as const,
+        apiKey: groqKey,
+        model,
+        baseUrl: groqBase,
+      }))
+    : [];
+
+  const all: Record<string, ProviderCandidate[]> = {
+    groq: groqCandidates,
     gemini: geminiKey
-      ? { id: 'gemini', apiKey: geminiKey, model: 'gemini-3.5-flash-lite' }
-      : null,
+      ? [{ id: 'gemini', apiKey: geminiKey, model: 'gemini-3.5-flash-lite' }]
+      : [],
     openrouter: openrouterKey
-      ? {
-          id: 'openrouter',
-          apiKey: openrouterKey,
-          model: (process.env.OPENROUTER_MODEL || 'openrouter/free').trim(),
-          baseUrl: 'https://openrouter.ai/api/v1',
-        }
-      : null,
+      ? [
+          {
+            id: 'openrouter',
+            apiKey: openrouterKey,
+            model: (process.env.OPENROUTER_MODEL || 'openrouter/free').trim(),
+            baseUrl: 'https://openrouter.ai/api/v1',
+          },
+        ]
+      : [],
     openai: openaiKey
-      ? { id: 'openai', apiKey: openaiKey, model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1' }
-      : null,
+      ? [{ id: 'openai', apiKey: openaiKey, model: 'gpt-4o-mini', baseUrl: 'https://api.openai.com/v1' }]
+      : [],
   };
 
   const choice = (preferred || 'auto').toLowerCase();
@@ -98,12 +106,10 @@ export function getDirectLlmCandidates(preferred?: string): ProviderCandidate[] 
             ? ['openai', 'groq', 'gemini', 'openrouter']
             : ['groq', 'gemini', 'openrouter', 'openai'];
 
-  const configured = order
-    .map((id) => all[id])
-    .filter((item): item is ProviderCandidate => item !== null);
+  const configured = order.flatMap((id) => all[id] ?? []);
 
   if (choice === 'auto' && configured.length > 1) {
-    const ready = configured.filter((c) => !isCooledDown(c.id));
+    const ready = configured.filter((c) => !isCooledDown(`${c.id}:${c.model}`));
     return ready.length > 0 ? ready : configured;
   }
   return configured;
@@ -147,12 +153,12 @@ async function streamOpenAiCompatible(
       model: cand.model,
       messages,
       temperature: 0.3,
-      max_tokens: isGptOss ? 4096 : 3072,
+      max_tokens: isGptOss ? 2048 : 2048,
       stream: true,
       stream_options: { include_usage: true },
       ...(isGptOss ? { reasoning_effort: 'low' } : {}),
     }),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(35_000)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
   });
 
   if (!resp.ok || !resp.body) {
@@ -314,7 +320,7 @@ export async function streamDirectLlm(opts: {
         cand.id === 'gemini'
           ? await streamGeminiDirect(cand, opts.history, opts.query, wrappedDelta, opts.signal)
           : await streamOpenAiCompatible(cand, opts.history, opts.query, wrappedDelta, opts.signal);
-      cooldowns.delete(cand.id);
+      cooldowns.delete(`${cand.id}:${cand.model}`);
       return {
         ...res,
         provider: cand.id,
@@ -323,8 +329,8 @@ export async function streamDirectLlm(opts: {
     } catch (err) {
       if (opts.signal.aborted) throw err;
       const msg = err instanceof Error ? err.message : 'unknown error';
-      coolDownFor(cand.id, msg);
-      errors.push(`${cand.id}: ${msg.slice(0, 120)}`);
+      coolDownFor(`${cand.id}:${cand.model}`, msg);
+      errors.push(`${cand.id}/${cand.model}: ${msg.slice(0, 100)}`);
       if (emitted) throw err;
     }
   }
