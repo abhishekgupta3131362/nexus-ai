@@ -182,6 +182,9 @@ export async function generateImage(input: {
 }
 
 const NON_IMAGE_DRAW_WORDS = /\b(conclusions?|attention|parallels?|comparison|comparisons|distinction|line|interest|salary|money|breath|flowchart|flow\s+chart|diagram|sequence\s+diagram|er\s+diagram|architecture\s+diagram|mindmap|mind\s+map|class\s+diagram|state\s+diagram|chart|graph)\b/i;
+const META_IMAGE_QUESTION_RE =
+  /\b(?:how\s+(?:to|do|does|can)|explain|what\s+is|what\s+are|why\s+(?:is|does|do|can't|cannot)|difference\s+between|tutorial|docker\s+image|base\s+image|container\s+image|iso\s+image|disk\s+image|don'?t\s+(?:generate|create|make|draw)|do\s+not\s+(?:generate|create|make|draw)|stop\s+generating)\b/i;
+const IMAGE_NOUN_SUBJECT_EXCLUDE_RE = /^(?:url|link|size|format|type|file|tag|compression|optimization|upload|recognition|processing|editing|generation|prompt|prompts|model|models|api|sdk|code|script|here|there|that|this|it)$/i;
 
 /**
  * Detects natural-language English & Hinglish image generation requests directly inside chat.
@@ -202,43 +205,72 @@ export function detectImagePrompt(rawText: string): string | null {
     return slashMatch[1].trim();
   }
 
-  // English explicit noun phrasing: "generate an image of ...", "create a logo for ..."
+  // Avoid hijacking "how to generate an image", "docker image", or "don't generate an image"
+  if (META_IMAGE_QUESTION_RE.test(text)) {
+    return null;
+  }
+
+  const cleanSubject = (val: string) =>
+    val.trim().replace(/\s+(?:please|pls|bro|bhai|yaar|now|right\s+now)[.!?]*$/i, '').replace(/[.!?]+$/, '').trim();
+
+  // 1) English explicit verb + image noun ANYWHERE after optional frustration/filler prefixes
+  //    e.g. "stop stupid just generate image of mahatma gandhi", "bro give me a photo of sunset"
   const explicitEn =
-    /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:generate|create|make|render|design|produce|paint|draw|sketch)\s+(?:me\s+)?(?:an?\s+)?(?:(ai|hd|4k|realistic)\s+)?(image|picture|photo|pic|illustration|artwork|poster|logo|avatar|icon|wallpaper)(?:\s+(of|for|showing|with|about|featuring|depicting))?\s+(.+)$/i.exec(
+    /\b(?:generate|create|make|render|design|produce|paint|draw|sketch|give\s+me|show\s+me|get\s+me|want|need)\s+(?:me\s+|us\s+)?(?:(?:an?|the|some|one|ek|new|another|ai|hd|4k|8k|realistic|real|photorealistic|high[- ]?quality)\s+)*(image|picture|photo|photograph|portrait|pic|illustration|artwork|poster|logo|avatar|icon|wallpaper)(?:\s+(of|for|showing|with|about|featuring|depicting))?\s+([^?.!]+?)(?:[.!?]*)$/i.exec(
       text,
     );
-  if (explicitEn?.[4] && explicitEn[4].trim().length >= 3) {
-    const noun = (explicitEn[2] ?? '').toLowerCase();
-    const prep = (explicitEn[3] ?? '').trim();
-    const subject = explicitEn[4].trim();
-    if (['poster', 'logo', 'avatar', 'icon', 'wallpaper'].includes(noun)) {
-      return `${noun}${prep ? ` ${prep}` : ''} ${subject}`.trim();
+  if (explicitEn?.[3]) {
+    const noun = (explicitEn[1] ?? '').toLowerCase();
+    const prep = (explicitEn[2] ?? '').trim();
+    const subject = cleanSubject(explicitEn[3]);
+    if (subject.length >= 2 && !IMAGE_NOUN_SUBJECT_EXCLUDE_RE.test(subject)) {
+      if (['poster', 'logo', 'avatar', 'icon', 'wallpaper', 'portrait'].includes(noun)) {
+        return `${noun}${prep ? ` ${prep}` : ''} ${subject}`.trim();
+      }
+      return subject;
     }
-    return subject;
   }
 
-  // English short verb phrasing: "draw a cyberpunk cat", "paint sunset mountains"
-  const shortVerbEn = /^(?:please\s+|can\s+you\s+)?(?:draw|paint|sketch)\s+(?:me\s+)?(.+)$/i.exec(text);
-  if (shortVerbEn?.[1] && !NON_IMAGE_DRAW_WORDS.test(shortVerbEn[1]) && shortVerbEn[1].trim().length >= 3) {
-    return shortVerbEn[1].trim();
+  // 2) Noun-first English phrasing: "image of mahatma gandhi", "portrait of apj abdul kalam", "logo for RockAI"
+  const nounFirstEn =
+    /^(?:please\s+|bro\s+|just\s+|an?\s+|ek\s+)?(image|picture|photo|photograph|portrait|pic|illustration|artwork|poster|logo|avatar|icon|wallpaper)\s+(of|for)\s+(.+)$/i.exec(
+      text,
+    );
+  if (nounFirstEn?.[3]) {
+    const noun = (nounFirstEn[1] ?? '').toLowerCase();
+    const prep = (nounFirstEn[2] ?? '').toLowerCase();
+    const subject = cleanSubject(nounFirstEn[3]);
+    if (subject.length >= 2 && !IMAGE_NOUN_SUBJECT_EXCLUDE_RE.test(subject)) {
+      if (['poster', 'logo', 'avatar', 'icon', 'wallpaper', 'portrait'].includes(noun)) {
+        return `${noun} ${prep} ${subject}`.trim();
+      }
+      return subject;
+    }
   }
 
-  // Hinglish prefix subject: "ek cute billi ki photo banao", "futuristic car ki image bana do"
+  // 3) English short verb phrasing: "draw a cyberpunk cat", "paint sunset mountains"
+  const shortVerbEn = /\b(?:draw|paint|sketch)\s+(?:me\s+)?(.+)$/i.exec(text);
+  if (shortVerbEn?.[1] && !NON_IMAGE_DRAW_WORDS.test(shortVerbEn[1])) {
+    const subject = cleanSubject(shortVerbEn[1]);
+    if (subject.length >= 3) return subject;
+  }
+
+  // 4) Hinglish prefix subject: "ek cute billi ki photo banao", "mahatma gandhi ki photo chahiye"
   const hinglishPrefix =
-    /^(.+?)\s+(?:ki|ka|ke)\s+(?:ek\s+)?(?:ai\s+|hd\s+|realistic\s+)?(?:image|photo|pic|picture|tasveer|tasvir|chitra|wallpaper|logo|poster)\s+(?:banao|bana\s+do|banade|bana\s+de|bna\s+do|generate\s+karo|create\s+karo|dikhao)\b/i.exec(
+    /^(.+?)\s+(?:ki|ka|ke)\s+(?:ek\s+)?(?:ai\s+|hd\s+|realistic\s+)?(?:image|photo|pic|picture|portrait|tasveer|tasvir|chitra|wallpaper|logo|poster)\s+(?:banao|bana\s+do|banade|bana\s+de|bna\s+do|generate\s+karo|create\s+karo|dikhao|chahiye|de\s+do|dedo|nikalo|la\s+do)\b/i.exec(
       text,
     );
   if (hinglishPrefix?.[1] && hinglishPrefix[1].trim().length >= 2) {
-    return hinglishPrefix[1].trim();
+    return cleanSubject(hinglishPrefix[1]);
   }
 
-  // Hinglish command-first: "image banao of astronaut on mars", "photo bana do ek mountain sunset"
+  // 5) Hinglish command-first: "image banao of astronaut on mars", "photo de do mahatma gandhi ki"
   const hinglishStart =
-    /^(?:ek\s+)?(?:image|photo|pic|picture|tasveer|tasvir|chitra|wallpaper|logo|poster)\s+(?:banao|bana\s+do|banade|bana\s+de|bna\s+do|generate\s+karo|create\s+karo)(?:\s+(?:of|for|about|ki|ka|jisme))?\s+(.+)$/i.exec(
+    /^(?:ek\s+)?(?:image|photo|pic|picture|portrait|tasveer|tasvir|chitra|wallpaper|logo|poster)\s+(?:banao|bana\s+do|banade|bana\s+de|bna\s+do|generate\s+karo|create\s+karo|chahiye|de\s+do|dedo|dikhao)(?:\s+(?:of|for|about|ki|ka|jisme))?\s+(.+)$/i.exec(
       text,
     );
   if (hinglishStart?.[1] && hinglishStart[1].trim().length >= 2) {
-    return hinglishStart[1].trim();
+    return cleanSubject(hinglishStart[1]);
   }
 
   return null;
