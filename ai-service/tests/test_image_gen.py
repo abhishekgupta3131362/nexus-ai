@@ -9,7 +9,15 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.cooldown import clear_all_cooldowns
 from app.main import create_app
+
+
+@pytest.fixture(autouse=True)
+def _reset_cooldowns():
+    clear_all_cooldowns()
+    yield
+    clear_all_cooldowns()
 from app.services.image_gen import (
     ImageGenerationError,
     _build_provider_order,

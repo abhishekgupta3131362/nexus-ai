@@ -14,6 +14,12 @@ from urllib.parse import quote
 import httpx
 
 from app.config.settings import Settings, get_settings
+from app.core.cooldown import (
+    classify_cooldown_seconds,
+    clear_cooldown,
+    filter_ready_keys,
+    mark_cooldown,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +206,7 @@ async def _generate_cloudflare(
     url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model_name}"
     started = time.perf_counter()
 
-    async with httpx.AsyncClient(timeout=55.0) as client:
+    async with httpx.AsyncClient(timeout=28.0) as client:
         resp = await client.post(
             url,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -257,7 +263,7 @@ async def _generate_openai(
     from openai import AsyncOpenAI
 
     width, height = _resolve_dimensions(aspect_ratio)
-    client = AsyncOpenAI(api_key=api_key, timeout=50.0)
+    client = AsyncOpenAI(api_key=api_key, timeout=22.0)
     models = [requested_model] if requested_model and requested_model.startswith(("gpt-image", "dall-e")) else list(DEFAULT_OPENAI_IMAGE_MODELS)
     errors: List[str] = []
 
@@ -451,7 +457,7 @@ async def _generate_pollinations(
     )
     errors: List[str] = []
 
-    async with httpx.AsyncClient(timeout=50.0, follow_redirects=True) as client:
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
         for host_label, template in endpoints:
             url = template.format(prompt=encoded_prompt)
             try:
@@ -502,27 +508,44 @@ async def generate_image(
 
     settings = get_settings()
     safe_ratio = aspect_ratio if aspect_ratio in ASPECT_DIMENSIONS else "1:1"
-    order = _build_provider_order(preferred_provider, settings)
+    is_auto = not preferred_provider or preferred_provider.lower().strip() == "auto"
+    raw_order = _build_provider_order(preferred_provider, settings)
     errors: List[str] = []
+
+    if is_auto:
+        order, skipped_msgs = filter_ready_keys(raw_order, "img")
+        errors.extend(skipped_msgs)
+    else:
+        order = raw_order
 
     for pid in order:
         try:
             if pid == "cloudflare":
-                return await _generate_cloudflare(clean_prompt, safe_ratio, settings, requested_model)
-            if pid == "openai":
-                return await _generate_openai(clean_prompt, safe_ratio, settings, requested_model)
-            if pid == "gemini":
-                return await _generate_gemini(clean_prompt, safe_ratio, settings, requested_model)
-            if pid == "huggingface":
-                return await _generate_huggingface(clean_prompt, safe_ratio, settings, requested_model)
-            if pid == "pollinations":
-                return await _generate_pollinations(clean_prompt, safe_ratio, settings)
+                img = await _generate_cloudflare(clean_prompt, safe_ratio, settings, requested_model)
+            elif pid == "openai":
+                img = await _generate_openai(clean_prompt, safe_ratio, settings, requested_model)
+            elif pid == "gemini":
+                img = await _generate_gemini(clean_prompt, safe_ratio, settings, requested_model)
+            elif pid == "huggingface":
+                img = await _generate_huggingface(clean_prompt, safe_ratio, settings, requested_model)
+            elif pid == "pollinations":
+                img = await _generate_pollinations(clean_prompt, safe_ratio, settings)
+            else:
+                continue
+            clear_cooldown(f"img:{pid}")
+            return img
         except ImageGenerationError as exc:
             logger.warning("Image provider %s failed: %s", pid, exc.message)
+            cd_secs, cd_reason = classify_cooldown_seconds(exc.message, is_image=True)
+            if cd_secs > 0:
+                mark_cooldown(f"img:{pid}", cd_secs, cd_reason)
             errors.append(f"{pid}: {exc.message}")
         except Exception as exc:
             msg = str(exc).replace("\n", " ")[:180]
             logger.warning("Unexpected error from image provider %s: %s", pid, msg)
+            cd_secs, cd_reason = classify_cooldown_seconds(msg, is_image=True)
+            if cd_secs > 0:
+                mark_cooldown(f"img:{pid}", cd_secs, cd_reason)
             errors.append(f"{pid}: {msg}")
 
     raise ImageGenerationError(

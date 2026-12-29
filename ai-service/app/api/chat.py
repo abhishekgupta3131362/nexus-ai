@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -15,10 +16,16 @@ from app.config.settings import get_settings
 from app.conversation.citation_validator import validate_citations
 from app.conversation.context_manager import format_history_block, maybe_summarize_history
 from app.conversation.query_rewriter import rewrite_follow_up_query
+from app.core.cooldown import (
+    classify_cooldown_seconds,
+    clear_cooldown,
+    get_cooldown_reason,
+    mark_cooldown,
+)
 from app.llm.base import LLMMessage, LLMProviderError
 from app.llm.factory import get_llm_providers_chain, list_available_providers, route_model_for_task
 from app.prompts.loader import load_prompt, render_prompt
-from app.rag.service import retrieve_hybrid_chunks
+from app.rag.service import org_has_indexed_chunks, retrieve_hybrid_chunks
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal/v1/chat", tags=["Conversational RAG (Internal)"])
@@ -78,19 +85,37 @@ async def _stream_conversational_rag(
     )
 
     try:
-        provider_chain = get_llm_providers_chain(payload.provider)
-        provider = provider_chain[0]
+        raw_chain = get_llm_providers_chain(payload.provider)
     except LLMProviderError as exc:
         yield _sse("error", {"code": "LLM_NOT_CONFIGURED", "message": exc.message})
         return
 
+    is_auto = not payload.provider or payload.provider == "auto"
+    if is_auto and len(raw_chain) > 1:
+        ready_chain = [p for p in raw_chain if not get_cooldown_reason(f"llm:{p.provider_name}")]
+        provider_chain = ready_chain if ready_chain else raw_chain
+    else:
+        provider_chain = raw_chain
+    provider = provider_chain[0]
+
     history_dicts = [t.model_dump() for t in payload.history]
-    rewritten_query = await rewrite_follow_up_query(
-        provider=provider,
-        latest_query=payload.query,
-        history=history_dicts,
-        summary=payload.summary,
-    )
+
+    # Fast path: check if org actually has any indexed chunks (60s cached).
+    # Empty orgs skip BOTH the blocking LLM query rewrite AND Gemini embedding call!
+    try:
+        has_chunks = await asyncio.to_thread(org_has_indexed_chunks, payload.organizationId)
+    except Exception:
+        has_chunks = True
+
+    if has_chunks:
+        rewritten_query = await rewrite_follow_up_query(
+            provider=provider,
+            latest_query=payload.query,
+            history=history_dicts,
+            summary=payload.summary,
+        )
+    else:
+        rewritten_query = payload.query.strip()
 
     # 1. Retrieval phase (reuses Phase 5 pgvector HNSW + FTS GIN RRF)
     yield _sse(
@@ -102,17 +127,21 @@ async def _stream_conversational_rag(
         },
     )
     ret_start = time.perf_counter()
-    try:
-        chunks, total_chunks = retrieve_hybrid_chunks(
-            organization_id=payload.organizationId,
-            query=rewritten_query,
-            mode=payload.mode,
-            top_k=payload.topK,
-        )
-    except Exception as exc:
-        logger.exception("Retrieval failed req=%s org=%s", payload.requestId, payload.organizationId)
-        yield _sse("error", {"code": "RETRIEVAL_FAILED", "message": f"Knowledge retrieval error: {exc}"})
-        return
+    if has_chunks:
+        try:
+            chunks, total_chunks = await asyncio.to_thread(
+                retrieve_hybrid_chunks,
+                organization_id=payload.organizationId,
+                query=rewritten_query,
+                mode=payload.mode,
+                top_k=payload.topK,
+            )
+        except Exception as exc:
+            logger.exception("Retrieval failed req=%s org=%s", payload.requestId, payload.organizationId)
+            yield _sse("error", {"code": "RETRIEVAL_FAILED", "message": f"Knowledge retrieval error: {exc}"})
+            return
+    else:
+        chunks, total_chunks = [], 0
 
     retrieval_ms = int((time.perf_counter() - ret_start) * 1000)
     evidence_status = "sufficient" if chunks else "insufficient"
@@ -219,6 +248,8 @@ async def _stream_conversational_rag(
                     return
 
                 if chunk.delta:
+                    if not streamed_any:
+                        clear_cooldown(f"llm:{candidate.provider_name}")
                     streamed_any = True
                     active_provider = candidate
                     chat_model = cand_model
@@ -255,6 +286,9 @@ async def _stream_conversational_rag(
                 break
         except LLMProviderError as exc:
             short_msg = exc.message.replace("\n", " ")[:140]
+            cd_secs, cd_reason = classify_cooldown_seconds(exc.message, is_image=False)
+            if cd_secs > 0:
+                mark_cooldown(f"llm:{candidate.provider_name}", cd_secs, cd_reason)
             errors_summary.append(f"{candidate.provider_name} ({cand_model}): {short_msg}")
             logger.warning(
                 "Provider %s (%s) failed, attempting fallback: %s",

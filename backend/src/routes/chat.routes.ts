@@ -86,51 +86,59 @@ export function createChatRouter(
     const env = getEnv();
 
     let conv;
+    let priorMessages: Array<{ role: string; content: string; sequenceNumber: number }> = [];
     try {
       if (parsed.data.conversationId) {
-        conv = await prisma.conversation.findFirst({
-          where: { id: parsed.data.conversationId, organizationId: orgId, userId, deletedAt: null },
-        });
-        if (!conv) {
+        // Fetch conversation check + prior history in parallel (saves 1 cross-region Neon RTT)
+        const [foundConv, loadedHistory] = await Promise.all([
+          prisma.conversation.findFirst({
+            where: { id: parsed.data.conversationId, organizationId: orgId, userId, deletedAt: null },
+          }),
+          prisma.message.findMany({
+            where: { conversationId: parsed.data.conversationId, status: 'COMPLETED' },
+            orderBy: { sequenceNumber: 'asc' },
+            take: 24,
+          }),
+        ]);
+        if (!foundConv) {
           return next(new AppError(404, 'CONVERSATION_NOT_FOUND', 'Conversation not found'));
         }
+        conv = foundConv;
+        priorMessages = loadedHistory;
       } else {
         const title = parsed.data.content.replace(/\s+/g, ' ').slice(0, 64) || 'New Conversation';
         conv = await prisma.conversation.create({
           data: { organizationId: orgId, userId, title },
         });
+        priorMessages = [];
       }
     } catch (err) {
       return next(err);
     }
 
-    // Load prior messages for context & determine next sequence numbers atomically
-    const priorMessages = await prisma.message.findMany({
-      where: { conversationId: conv.id, status: 'COMPLETED' },
-      orderBy: { sequenceNumber: 'asc' },
-      take: 24,
-    });
     const lastSeq = priorMessages[priorMessages.length - 1]?.sequenceNumber ?? 0;
 
-    await prisma.message.create({
-      data: {
-        conversationId: conv.id,
-        role: 'USER',
-        content: parsed.data.content,
-        status: 'COMPLETED',
-        sequenceNumber: lastSeq + 1,
-      },
-    });
-
-    const assistantMsg = await prisma.message.create({
-      data: {
-        conversationId: conv.id,
-        role: 'ASSISTANT',
-        content: '',
-        status: 'STREAMING',
-        sequenceNumber: lastSeq + 2,
-      },
-    });
+    // Create USER + ASSISTANT placeholder rows in parallel (saves 1 cross-region Neon RTT)
+    const [, assistantMsg] = await Promise.all([
+      prisma.message.create({
+        data: {
+          conversationId: conv.id,
+          role: 'USER',
+          content: parsed.data.content,
+          status: 'COMPLETED',
+          sequenceNumber: lastSeq + 1,
+        },
+      }),
+      prisma.message.create({
+        data: {
+          conversationId: conv.id,
+          role: 'ASSISTANT',
+          content: '',
+          status: 'STREAMING',
+          sequenceNumber: lastSeq + 2,
+        },
+      }),
+    ]);
 
     // Switch response to SSE
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');

@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from google import genai
 from google.genai import types
@@ -35,6 +36,42 @@ def _normalize(vec: List[float]) -> List[float]:
 
 _cached_genai_client: Optional[genai.Client] = None
 _query_embed_cache: Dict[str, List[float]] = {}
+_org_has_chunks_cache: Dict[str, Tuple[bool, float]] = {}
+_ORG_CHUNKS_TTL_SECONDS = 60.0
+
+
+def invalidate_org_chunks_cache(organization_id: str) -> None:
+    _org_has_chunks_cache.pop(organization_id, None)
+
+
+def org_has_indexed_chunks(organization_id: str) -> bool:
+    """Fast 60s-cached existence check so empty orgs skip Gemini embeddings & pgvector completely."""
+    cached = _org_has_chunks_cache.get(organization_id)
+    now_mono = time.monotonic()
+    if cached is not None and cached[1] > now_mono:
+        return cached[0]
+
+    engine = get_engine()
+    with engine.connect() as conn:
+        exists = bool(
+            conn.execute(
+                text(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM document_chunks c
+                        JOIN documents d ON d.id = c.document_id
+                        WHERE c.organization_id = :org_id AND d.deleted_at IS NULL
+                    )
+                    """
+                ),
+                {"org_id": organization_id},
+            ).scalar()
+        )
+    if len(_org_has_chunks_cache) > 512:
+        _org_has_chunks_cache.clear()
+    _org_has_chunks_cache[organization_id] = (exists, now_mono + _ORG_CHUNKS_TTL_SECONDS)
+    return exists
 
 
 def _get_genai_client() -> genai.Client:
@@ -301,6 +338,7 @@ def index_document(
             len(chunks),
             EMBEDDING_MODEL,
         )
+        invalidate_org_chunks_cache(organization_id)
         return {
             "status": "COMPLETED",
             "documentId": document_id,

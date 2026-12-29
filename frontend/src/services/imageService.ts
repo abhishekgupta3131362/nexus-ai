@@ -28,7 +28,11 @@ async function tryBrowserDirectPollinations(
   const [width, height] = ASPECT_DIMS[aspectRatio] ?? [1024, 1024];
   const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.trim())}?width=${width}&height=${height}&nologo=true`;
   const started = performance.now();
-  const resp = await fetch(url, { method: 'GET', mode: 'cors' });
+  const resp = await fetch(url, {
+    method: 'GET',
+    mode: 'cors',
+    signal: AbortSignal.timeout(22_000),
+  });
   const ct = (resp.headers.get('content-type') || '').toLowerCase();
   if (!resp.ok || !ct.startsWith('image/')) {
     throw new Error(

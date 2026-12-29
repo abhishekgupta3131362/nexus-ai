@@ -57,8 +57,8 @@ async def rewrite_follow_up_query(
             messages=[LLMMessage(role="user", content=prompt)],
             model=route_model_for_task(provider, "rewrite"),
             temperature=0.0,
-            max_tokens=256,
-            timeout_seconds=10.0,
+            max_tokens=128,
+            timeout_seconds=4.0,
         )
         rewritten = res.content.strip().strip('"').strip("'")
         return rewritten if rewritten else latest_query.strip()
