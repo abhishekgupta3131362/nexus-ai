@@ -65,7 +65,7 @@ const KEYWORDS = new Set([
 ]);
 
 const TOKEN_RE =
-  /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|#.*|\/\/.*|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+  /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|#.*|\/\/.*|==|!=|<=|>=|=>|->|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b|[+\-*/%=<>])/g;
 
 /**
  * Lightweight, XSS-safe light-theme syntax highlighter matching the clean
@@ -86,6 +86,7 @@ function highlightCodeLine(line: string, lineIdx: number, lang: string): ReactNo
     const nextChar = line[match.index + token.length];
     let color = '#1f2937';
     let fontStyle: 'normal' | 'italic' = 'normal';
+    let fontWeight: number | undefined;
 
     if ((token.startsWith('#') && allowHashComment) || token.startsWith('//')) {
       color = '#6b7280';
@@ -94,14 +95,17 @@ function highlightCodeLine(line: string, lineIdx: number, lang: string): ReactNo
       color = '#2f855a';
     } else if (/^\d/.test(token)) {
       color = '#b45309';
+    } else if (/^(?:==|!=|<=|>=|=>|->|[+\-*/%=<>])$/.test(token)) {
+      color = '#0f766e';
     } else if (KEYWORDS.has(token)) {
       color = '#a64b2a';
+      fontWeight = 600;
     } else if (nextChar === '(') {
       color = '#6b46c1';
     }
 
     nodes.push(
-      <span key={`${lineIdx}-${match.index}`} style={{ color, fontStyle }}>
+      <span key={`${lineIdx}-${match.index}`} style={{ color, fontStyle, fontWeight }}>
         {token}
       </span>,
     );
