@@ -9,13 +9,18 @@ const TEMPLATES: Array<{ id: string; label: string; code: string }> = [
     id: 'flowchart',
     label: 'Flowchart',
     code: `flowchart TD
-    A["User Sends Prompt"] --> B{"Documents Found?"}
-    B -->|Yes| C["Hybrid RAG Search"]
-    B -->|No| D["Direct Fast LLM"]
-    C --> E["Rerank + Cite Sources"]
-    D --> F["Stream Answer"]
+    A["Start"]:::startEnd --> B["Receive<br/>order"]:::process
+    B --> C{"In<br/>stock?"}:::decision
+    C -->|No| D["Restock<br/>item"]:::action
+    C -->|Yes| E["Ship<br/>order"]:::action
+    D --> F["End"]:::startEnd
     E --> F
-    F --> G["Render in RockAI"]`,
+
+    classDef startEnd fill:#b2f5ea,stroke:#047857,stroke-width:3px,color:#064e3b
+    classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:3px,color:#1e3a8a
+    classDef decision fill:#fed7aa,stroke:#ea580c,stroke-width:3px,color:#7c2d12
+    classDef action fill:#bbf7d0,stroke:#15803d,stroke-width:3px,color:#14532d
+    linkStyle default stroke:#475569,stroke-width:2.5px`,
   },
   {
     id: 'sequence',
@@ -154,8 +159,14 @@ export function DiagramsPage() {
 
     let buffer = '';
     const prompt =
-      `Generate ONLY a single valid, clean, visually structured Mermaid diagram code block (\`\`\`mermaid ... \`\`\`) for the request below. ` +
-      `Rules: quote node labels containing parentheses/brackets/special chars (e.g. A["Label (Info)"]), avoid HTML tags, no extra commentary before or after.\n\nRequest: ${q}`;
+      `Generate ONLY a single valid, clean, color-coded Mermaid diagram code block (\`\`\`mermaid ... \`\`\`) for the request below. ` +
+      `For flowcharts, use this exact vibrant style:\n` +
+      `- Teal Start/End: classDef startEnd fill:#b2f5ea,stroke:#047857,stroke-width:3px,color:#064e3b\n` +
+      `- Blue Process steps: classDef process fill:#dbeafe,stroke:#1d4ed8,stroke-width:3px,color:#1e3a8a\n` +
+      `- Orange Decision diamonds {}: classDef decision fill:#fed7aa,stroke:#ea580c,stroke-width:3px,color:#7c2d12\n` +
+      `- Green Actions/Outcomes: classDef action fill:#bbf7d0,stroke:#15803d,stroke-width:3px,color:#14532d\n` +
+      `- Thick slate curved arrows: linkStyle default stroke:#475569,stroke-width:2.5px\n` +
+      `Quote node labels containing parentheses/brackets (e.g. A["Label (Info)"]), keep node text short (use <br/> if needed for clean wrapping), avoid other HTML tags, and return NO extra commentary.\n\nRequest: ${q}`;
 
     try {
       await streamChatMessage(
