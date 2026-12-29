@@ -51,6 +51,7 @@ export interface DirectStreamResult {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  fallbackNotice?: string;
 }
 
 interface ProviderCandidate {
@@ -174,6 +175,13 @@ export function hasDirectLlmConfigured(): boolean {
   return getDirectLlmCandidates('auto').length > 0;
 }
 
+export function hasDirectProviderConfigured(provider: string | undefined): boolean {
+  const choice = (provider || 'auto').toLowerCase();
+  if (choice === 'auto') return hasDirectLlmConfigured();
+  const normalized = choice === 'grok' || choice === 'xai' ? 'groq' : choice;
+  return listDirectLlmProviders().some((p) => p.id === normalized && p.available);
+}
+
 export function listDirectLlmProviders(): Array<{
   id: 'groq' | 'nvidia' | 'gemini' | 'openrouter' | 'openai';
   label: string;
@@ -252,6 +260,7 @@ async function streamOpenAiCompatible(
   ];
 
   const isGptOss = cand.model.toLowerCase().includes('gpt-oss');
+  const isNvidia = cand.id === 'nvidia';
   const headers: Record<string, string> = {
     Authorization: `Bearer ${cand.apiKey}`,
     'Content-Type': 'application/json',
@@ -261,19 +270,30 @@ async function streamOpenAiCompatible(
     headers['X-Title'] = 'RockAI';
   }
 
+  const body: Record<string, unknown> = {
+    model: cand.model,
+    messages,
+    temperature: voiceMode ? 0.15 : isNvidia ? 0.6 : 0.3,
+    max_tokens: voiceMode ? 512 : 2048,
+    stream: true,
+  };
+  if (!isNvidia) {
+    body.stream_options = { include_usage: true };
+  }
+  if (isGptOss) {
+    body.reasoning_effort = 'low';
+  }
+  if (isNvidia) {
+    // Disable hidden chain-of-thought on Nemotron VL for instant first token (no empty content / timeout)
+    body.chat_template_kwargs = { enable_thinking: false };
+    body.top_p = 0.95;
+  }
+
   const resp = await fetch(`${cand.baseUrl}/chat/completions`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({
-      model: cand.model,
-      messages,
-      temperature: voiceMode ? 0.15 : 0.3,
-      max_tokens: voiceMode ? 512 : isGptOss ? 2048 : 2048,
-      stream: true,
-      stream_options: { include_usage: true },
-      ...(isGptOss ? { reasoning_effort: 'low' } : {}),
-    }),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+    body: JSON.stringify(body),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(isNvidia ? 45_000 : 20_000)]),
   });
 
   if (!resp.ok || !resp.body) {
@@ -446,6 +466,7 @@ export async function streamDirectLlm(opts: {
 
   const started = performance.now();
   const errors: string[] = [];
+  const requestedId = (opts.preferredProvider || 'auto').toLowerCase();
 
   for (const cand of candidates) {
     let emitted = false;
@@ -459,10 +480,15 @@ export async function streamDirectLlm(opts: {
           ? await streamGeminiDirect(cand, opts.history, opts.query, wrappedDelta, opts.signal, opts.imageDataUrl, opts.voiceMode)
           : await streamOpenAiCompatible(cand, opts.history, opts.query, wrappedDelta, opts.signal, opts.imageDataUrl, opts.voiceMode);
       cooldowns.delete(`${cand.id}:${cand.model}`);
+      const fallbackNotice =
+        errors.length > 0 && requestedId !== 'auto'
+          ? `Fallback from ${requestedId} (${errors[0]?.slice(0, 90)})`
+          : undefined;
       return {
         ...res,
         provider: cand.id,
         latencyMs: Math.round(performance.now() - started),
+        ...(fallbackNotice ? { fallbackNotice } : {}),
       };
     } catch (err) {
       if (opts.signal.aborted) throw err;

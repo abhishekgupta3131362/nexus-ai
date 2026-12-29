@@ -80,11 +80,11 @@ class NvidiaProvider(LLMProvider):
             stream = await self._client.chat.completions.create(
                 model=chosen,
                 messages=[{"role": m.role, "content": m.content} for m in messages],
-                temperature=temperature,
+                temperature=temperature if temperature is not None else 0.6,
                 max_tokens=max_tokens,
                 stream=True,
-                stream_options={"include_usage": True},
                 timeout=timeout_seconds,
+                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
             )
             final_usage = TokenUsage()
             resolved_model = chosen

@@ -8,6 +8,7 @@ import type { CacheService } from '../services/cache.service.js';
 import {
   classifyTaskRoute,
   hasDirectLlmConfigured,
+  hasDirectProviderConfigured,
   hasDirectVisionConfigured,
   listDirectLlmProviders,
   runMultiModelCouncil,
@@ -368,9 +369,12 @@ export function createChatRouter(
       return;
     }
 
+    const explicitProvider =
+      parsed.data.provider && parsed.data.provider !== 'auto' ? parsed.data.provider : undefined;
+    const backendHasRequestedProvider = !explicitProvider || hasDirectProviderConfigured(explicitProvider);
     const useDirectFastPath = hasScreenshot
       ? hasDirectVisionConfigured()
-      : hasDirectLlmConfigured() && !orgHasChunks;
+      : hasDirectLlmConfigured() && !orgHasChunks && backendHasRequestedProvider;
 
     const persistCompletedMessage = async (
       finalContent: string,
@@ -472,14 +476,17 @@ export function createChatRouter(
             firstTokenMs: directRes.firstTokenMs,
             evidenceStatus: 'general_fast_path',
           });
+          if (directRes.fallbackNotice) {
+            logger.warn({ notice: directRes.fallbackNotice, convId: conv.id }, 'Direct LLM fell back to secondary provider');
+          }
           writeSse(res, 'message_completed', {
             conversationId: conv.id,
             messageId: assistantMsg.id,
             content: directRes.content,
             citations: [],
-            evidenceStatus: 'general_fast_path',
+            evidenceStatus: directRes.fallbackNotice ? `fallback:${directRes.fallbackNotice}` : 'general_fast_path',
             provider: directRes.provider,
-            model: directRes.model,
+            model: directRes.fallbackNotice ? `${directRes.model} (${directRes.fallbackNotice})` : directRes.model,
             usage: {
               inputTokens: directRes.inputTokens,
               outputTokens: directRes.outputTokens,
