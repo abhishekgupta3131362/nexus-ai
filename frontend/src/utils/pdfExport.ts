@@ -102,20 +102,74 @@ export function slugifyPdfName(title: string): string {
 }
 
 /**
- * Strips common Markdown inline syntax so plain PDF renderers (jsPDF / PDFKit)
- * produce clean, readable prose without raw ** or ` markers.
+ * Converts LaTeX expressions & emojis into crisp readable ASCII/WinAnsi text so
+ * jsPDF's built-in Helvetica font never outputs mojibake or raw \frac syntax.
  */
 export function stripMarkdownInline(text: string): string {
-  return text
+  let s = text
     .replace(/\*\*(.*?)\*\*/g, '$1')
     .replace(/__(.*?)__/g, '$1')
     .replace(/\*(.*?)\*/g, '$1')
     .replace(/_(.*?)_/g, '$1')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)')
+    .replace(/\\begin\{(?:aligned|align\*?|equation\*?|gather\*?|cases)\}/g, '')
+    .replace(/\\end\{(?:aligned|align\*?|equation\*?|gather\*?|cases)\}/g, '')
+    .replace(/\\\[|\\\]|\\\(|\\\)/g, ' ')
     .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
     .replace(/\$([^$]+)\$/g, '$1')
-    .trim();
+    .replace(/\\(?:displaystyle|textstyle|left|right|quad|qquad)\b/g, ' ')
+    .replace(/\\\\(?:\[\d+(?:pt|em|px|mm)\])?/g, '; ')
+    .replace(/&=/g, '=');
+
+  for (let i = 0; i < 3; i += 1) {
+    s = s.replace(/\\(?:text|textrm|textbf|mathrm|mathbf|operatorname)\{([^{}]*)\}/g, '$1');
+    s = s.replace(/\\sqrt\{([^{}]*)\}/g, 'sqrt($1)');
+  }
+  for (let i = 0; i < 4; i += 1) {
+    s = s.replace(/\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}/g, (_m, n: string, d: string) => `${n.trim()} / ${d.trim()}`);
+  }
+  s = s
+    .replace(/\\(sin|cos|tan|csc|sec|cot|log|ln|lim|pi|theta|alpha|beta|gamma|delta|phi|lambda|mu|sigma|omega)\b/g, '$1')
+    .replace(/\\cdot/g, ' * ')
+    .replace(/\\times/g, ' x ')
+    .replace(/\\pm/g, '+/-')
+    .replace(/\\leq?/g, '<=')
+    .replace(/\\geq?/g, '>=')
+    .replace(/\\neq?/g, '!=')
+    .replace(/\\approx/g, '~=')
+    .replace(/\\rightarrow|\\to/g, '->')
+    .replace(/\\infty/g, 'infinity')
+    .replace(/\^\{([^{}]*)\}/g, '^$1')
+    .replace(/_\{([^{}]*)\}/g, '_$1')
+    .replace(/[{}]/g, '')
+    .replace(/0\uFE0F?\u20E3/g, '0. ')
+    .replace(/1\uFE0F?\u20E3/g, '1. ')
+    .replace(/2\uFE0F?\u20E3/g, '2. ')
+    .replace(/3\uFE0F?\u20E3/g, '3. ')
+    .replace(/4\uFE0F?\u20E3/g, '4. ')
+    .replace(/5\uFE0F?\u20E3/g, '5. ')
+    .replace(/6\uFE0F?\u20E3/g, '6. ')
+    .replace(/7\uFE0F?\u20E3/g, '7. ')
+    .replace(/8\uFE0F?\u20E3/g, '8. ')
+    .replace(/9\uFE0F?\u20E3/g, '9. ');
+  s = s
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"');
+  let out = '';
+  for (let idx = 0; idx < s.length; idx += 1) {
+    const ch = s[idx]!;
+    const code = s.charCodeAt(idx);
+    if (code === 9 || code === 10 || code === 13 || (code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff)) {
+      out += ch;
+    } else if ((code >= 0xfe00 && code <= 0xfe0f) || code === 0x200d || code === 0x20e3) {
+      // skip emoji variation selectors / keycap combining marks
+    } else {
+      out += ' ';
+    }
+  }
+  return out.replace(/[ \t]{2,}/g, ' ').trim();
 }
 
 function hexToRgb(hex: string | undefined): [number, number, number] {

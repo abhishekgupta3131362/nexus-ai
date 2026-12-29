@@ -3,29 +3,54 @@ import {
   buildPdfKitBuffer,
   buildPdfKitWithMeta,
   getStoredPdfByToken,
+  normalizePdfText,
   pdfGenerateSchema,
   storePdfDownloadLink,
 } from '../routes/pdf.routes.js';
 
 describe('PDFKit Server Generator', () => {
-  it('generates a valid binary PDF buffer with headings, bullets, and a table', async () => {
+  it('converts LaTeX formulas and emojis into clean WinAnsi-readable text (no mojibake)', () => {
+    const cleanedHeading = normalizePdfText('1️⃣ 📐 Basic Definitions (θ & π)');
+    expect(cleanedHeading).toBe('1. Basic Definitions (theta & pi)');
+
+    const cleanedMath = normalizePdfText('\\displaystyle \\frac{\\text{opp}}{\\text{hyp}} = \\sin\\theta');
+    expect(cleanedMath).toContain('opp / hyp');
+    expect(cleanedMath).toContain('sin(theta)');
+    expect(cleanedMath).not.toContain('\\frac');
+    expect(cleanedMath).not.toContain('\\displaystyle');
+
+    const cleanedIdentity = normalizePdfText('\\sin^{2}\\theta + \\cos^{2}\\theta &= 1 \\\\[4pt]');
+    expect(cleanedIdentity).toContain('sin^2(theta) + cos^2(theta) = 1');
+    expect(cleanedIdentity).not.toContain('&=');
+  });
+
+  it('generates a valid binary PDF with real Markdown pipe tables and display math blocks', async () => {
     const parsed = pdfGenerateSchema.parse({
-      title: 'RockAI Test Report',
+      title: '📐 Trigonometric Formula Cheat-Sheet',
       subtitle: 'Automated Vector PDF Verification',
       author: 'Abhishek Gupta',
       accentColor: '#c96d1b',
-      markdown: '# Overview\n- Fast pure-JS PDFKit engine\n- Safe on 512 MB RAM\n\nParagraph text here.',
-      table: {
-        headers: ['Engine', 'License'],
-        rows: [
-          ['PDFKit', 'MIT'],
-          ['jsPDF', 'MIT'],
-        ],
-      },
+      markdown: [
+        'Below is the complete PDF content you asked for.',
+        'When you copy-paste this into any Markdown-to-PDF tool it will render.',
+        '# 📐 Trigonometric Formula Cheat-Sheet',
+        '## 1️⃣ Basic Definitions (Right-Triangle)',
+        '| Symbol | Definition | Meaning |',
+        '|--------|------------|---------|',
+        '| \\sin\\theta | \\displaystyle \\frac{\\text{opp}}{\\text{hyp}} | Opposite / Hypotenuse |',
+        '| \\cos\\theta | \\displaystyle \\frac{\\text{adj}}{\\text{hyp}} | Adjacent / Hypotenuse |',
+        '## 2️⃣ Pythagorean Identities',
+        '\\[',
+        '\\begin{aligned}',
+        '\\sin^{2}\\theta + \\cos^{2}\\theta &= 1 \\\\[4pt]',
+        '1 + \\tan^{2}\\theta &= \\sec^{2}\\theta \\\\[4pt]',
+        '\\end{aligned}',
+        '\\]',
+      ].join('\n'),
     });
 
     const buffer = await buildPdfKitBuffer(parsed);
-    expect(buffer.length).toBeGreaterThan(800);
+    expect(buffer.length).toBeGreaterThan(1000);
     expect(buffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
   });
 
