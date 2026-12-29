@@ -6,6 +6,7 @@ import { DashboardLayout } from '@/layouts/DashboardLayout';
 import { AgentsPage } from '@/pages/AgentsPage';
 import { ChatRagPage } from '@/pages/ChatRagPage';
 import { DashboardPage } from '@/pages/DashboardPage';
+import { DiagramsPage } from '@/pages/DiagramsPage';
 import { DocumentsPage } from '@/pages/DocumentsPage';
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
 import { GalleryPage } from '@/pages/GalleryPage';
@@ -48,6 +49,7 @@ export function App() {
             </Route>
             <Route path="/chat" element={<ChatRagPage />} />
             <Route path="/gallery" element={<GalleryPage />} />
+            <Route path="/diagrams" element={<DiagramsPage />} />
             <Route element={<ProtectedRoute requiredPermission="agent:execute" />}>
               <Route path="/agents" element={<AgentsPage />} />
             </Route>

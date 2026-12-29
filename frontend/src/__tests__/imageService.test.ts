@@ -17,9 +17,12 @@ describe('detectImagePrompt', () => {
     expect(detectImagePrompt('image banao of astronaut on mars')).toBe('astronaut on mars');
   });
 
-  it('avoids false positives on regular chat questions', () => {
+  it('avoids false positives on regular chat questions and Mermaid diagrams', () => {
     expect(detectImagePrompt('Explain Newton third law')).toBeNull();
     expect(detectImagePrompt('draw conclusions from the uploaded report')).toBeNull();
     expect(detectImagePrompt('create a project plan for Q1')).toBeNull();
+    expect(detectImagePrompt('draw a flowchart for JWT login')).toBeNull();
+    expect(detectImagePrompt('architecture diagram banao for RockAI')).toBeNull();
+    expect(detectImagePrompt('create a sequence diagram for checkout')).toBeNull();
   });
 });

@@ -167,7 +167,7 @@ export async function generateImage(input: {
   }
 }
 
-const NON_IMAGE_DRAW_WORDS = /\b(conclusions?|attention|parallels?|comparison|comparisons|distinction|line|interest|salary|money|breath)\b/i;
+const NON_IMAGE_DRAW_WORDS = /\b(conclusions?|attention|parallels?|comparison|comparisons|distinction|line|interest|salary|money|breath|flowchart|flow\s+chart|diagram|sequence\s+diagram|er\s+diagram|architecture\s+diagram|mindmap|mind\s+map|class\s+diagram|state\s+diagram|chart|graph)\b/i;
 
 /**
  * Detects natural-language English & Hinglish image generation requests directly inside chat.
@@ -176,6 +176,11 @@ const NON_IMAGE_DRAW_WORDS = /\b(conclusions?|attention|parallels?|comparison|co
 export function detectImagePrompt(rawText: string): string | null {
   const text = rawText.trim();
   if (!text) return null;
+
+  // Never hijack flowchart / Mermaid diagram requests into raster image generation
+  if (/\b(mermaid|flowchart|flow\s+chart|sequence\s+diagram|er\s+diagram|state\s+diagram|class\s+diagram|architecture\s+diagram|mindmap|mind\s+map|gantt|xy\s*chart)\b/i.test(text)) {
+    return null;
+  }
 
   // Slash command: /image ... or /img ...
   const slashMatch = /^\/(?:image|img)\s+(.+)$/i.exec(text);
