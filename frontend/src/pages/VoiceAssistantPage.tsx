@@ -54,7 +54,6 @@ export function VoiceAssistantPage() {
   const streamFinishedRef = useRef(true);
   const phaseRef = useRef<VoicePhase>('idle');
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const initializedStrictRef = useRef(false);
 
   const [phase, setPhase] = useState<VoicePhase>('idle');
   const [interimTranscript, setInterimTranscript] = useState('');
@@ -105,14 +104,6 @@ export function VoiceAssistantPage() {
   });
 
   const hasUploadedDocs = (docsQuery.data?.pagination?.total ?? 0) > 0;
-
-  // Automatically default to Strict Docs Only once we detect uploaded org documents
-  useEffect(() => {
-    if (!initializedStrictRef.current && docsQuery.isSuccess) {
-      initializedStrictRef.current = true;
-      if (hasUploadedDocs) setStrictDocsOnly(true);
-    }
-  }, [docsQuery.isSuccess, hasUploadedDocs]);
 
   // Load installed browser TTS voices
   useEffect(() => {
@@ -541,7 +532,7 @@ export function VoiceAssistantPage() {
           title="When ON, RockAI refuses to guess if no uploaded document supports the answer"
         >
           {strictDocsOnly ? <ShieldCheck className="h-3.5 w-3.5" /> : <ShieldAlert className="h-3.5 w-3.5" />}
-          {strictDocsOnly ? 'Strict Docs Only (Zero Guess)' : 'Hybrid Verified (Low Temp 0.15)'}
+          {strictDocsOnly ? 'Strict Docs Only' : 'Live Conversation (Verified AI)'}
         </button>
 
         <button

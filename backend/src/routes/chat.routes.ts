@@ -218,7 +218,7 @@ export function createChatRouter(
     // instead of answering from unverified general LLM memory.
     if (parsed.data.allowGeneralKnowledge === false && !orgHasChunks && !hasScreenshot) {
       const refusal =
-        'I could not find any verified documents in your workspace to answer that question. Upload documents to the Knowledge Base or switch off Strict Docs Only mode to continue.';
+        'Strict Docs Only mode is turned on, and no searchable document text was found in your workspace yet. Turn off Strict Docs Only to talk normally, or upload a readable PDF/TXT document to the Knowledge Base.';
       await prisma.$transaction(async (tx) => {
         await tx.message.update({
           where: { id: assistantMsg.id },
