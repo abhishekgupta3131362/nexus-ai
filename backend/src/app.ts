@@ -25,6 +25,7 @@ import { createDocumentsRouter } from './routes/documents.routes.js';
 import { createHealthRouter, type HealthDependencies } from './routes/health.js';
 import { createImagesRouter } from './routes/images.routes.js';
 import { createOrganizationsRouter } from './routes/organizations.routes.js';
+import { createPdfRouter } from './routes/pdf.routes.js';
 import { createPluginsRouter } from './routes/plugins.routes.js';
 import { createRagRouter } from './routes/rag.routes.js';
 import { createUsersRouter } from './routes/users.routes.js';
@@ -232,6 +233,7 @@ export function createApp({
         cacheService,
       ),
     );
+    app.use('/api/v1/pdf', createPdfRouter(authenticate, requireOrganizationMembership));
     app.use(
       '/api/v1/workflows',
       createWorkflowsRouter(

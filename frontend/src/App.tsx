@@ -11,6 +11,7 @@ import { DocumentsPage } from '@/pages/DocumentsPage';
 import { ForgotPasswordPage } from '@/pages/ForgotPasswordPage';
 import { GalleryPage } from '@/pages/GalleryPage';
 import { LoginPage } from '@/pages/LoginPage';
+import { PdfStudioPage } from '@/pages/PdfStudioPage';
 import { PluginsPage } from '@/pages/PluginsPage';
 import { RegisterPage } from '@/pages/RegisterPage';
 import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
@@ -50,6 +51,7 @@ export function App() {
             <Route path="/chat" element={<ChatRagPage />} />
             <Route path="/gallery" element={<GalleryPage />} />
             <Route path="/diagrams" element={<DiagramsPage />} />
+            <Route path="/pdf" element={<PdfStudioPage />} />
             <Route element={<ProtectedRoute requiredPermission="agent:execute" />}>
               <Route path="/agents" element={<AgentsPage />} />
             </Route>

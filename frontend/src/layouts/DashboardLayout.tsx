@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Crown,
+  FileDown,
   FolderOpen,
   GitBranch,
   History,
@@ -37,6 +38,7 @@ const WORKSPACE_LINKS = [
   { to: '/knowledge', label: 'Knowledge Base', icon: FolderOpen },
   { to: '/gallery', label: 'Image Gallery', icon: Images },
   { to: '/diagrams', label: 'Diagram Studio', icon: GitBranch },
+  { to: '/pdf', label: 'PDF Studio', icon: FileDown },
   { to: '/agents', label: 'AI Agents', icon: Bot },
   { to: '/plugins', label: 'Plugins', icon: Puzzle },
   { to: '/workflows', label: 'Workflows', icon: Wrench },
@@ -151,6 +153,14 @@ export function DashboardLayout() {
               title="Diagram Studio (Mermaid)"
             >
               <GitBranch className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/pdf')}
+              className="p-2 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+              title="PDF Studio (jsPDF / React-PDF / PDFKit)"
+            >
+              <FileDown className="h-4 w-4" />
             </button>
             <button
               type="button"

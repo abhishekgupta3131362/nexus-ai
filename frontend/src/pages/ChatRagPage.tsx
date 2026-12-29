@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Edit2,
+  FileDown,
   FileText,
   Image as ImageIcon,
   ImagePlus,
@@ -43,6 +44,7 @@ import {
   formatBytesCompact,
   type PastedScreenshot,
 } from '@/utils/clipboardImage';
+import { exportMarkdownWithJsPdf } from '@/utils/pdfExport';
 
 export function ChatRagPage() {
   const qc = useQueryClient();
@@ -540,6 +542,22 @@ export function ChatRagPage() {
                     <button type="button" onClick={() => handleCopy(msg)} className="hover:text-slate-200" title="Copy">
                       {copiedId === msg.id ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                     </button>
+                    {!msg.generatedImage && msg.content && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void exportMarkdownWithJsPdf({
+                            title: 'RockAI Chat Export',
+                            subtitle: msg.modelName ? `Model: ${msg.modelName}` : undefined,
+                            content: msg.content,
+                          })
+                        }
+                        className="hover:text-amber-300"
+                        title="Export response as PDF"
+                      >
+                        <FileDown className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button type="button" onClick={handleRegenerate} className="hover:text-slate-200" title="Regenerate">
                       <RotateCcw className="h-3.5 w-3.5" />
                     </button>

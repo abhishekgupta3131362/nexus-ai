@@ -1,0 +1,337 @@
+import { apiClient } from '@/services/apiClient';
+
+export interface PdfTableData {
+  headers: string[];
+  rows: string[][];
+}
+
+export interface PdfExportOptions {
+  title: string;
+  subtitle?: string;
+  author?: string;
+  content: string;
+  accentHex?: string;
+  footerText?: string;
+  table?: PdfTableData;
+}
+
+export function slugifyPdfName(title: string): string {
+  return (
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 50) || 'rockai-document'
+  );
+}
+
+/**
+ * Strips common Markdown inline syntax so plain PDF renderers (jsPDF / PDFKit)
+ * produce clean, readable prose without raw ** or ` markers.
+ */
+export function stripMarkdownInline(text: string): string {
+  return text
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/__(.*?)__/g, '$1')
+    .replace(/\*(.*?)\*/g, '$1')
+    .replace(/_(.*?)_/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 ($2)')
+    .replace(/\$\$([\s\S]*?)\$\$/g, '$1')
+    .replace(/\$([^$]+)\$/g, '$1')
+    .trim();
+}
+
+function hexToRgb(hex: string | undefined): [number, number, number] {
+  const clean = (hex || '#c96d1b').replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return [201, 109, 27];
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+export function parseCsvTable(rawCsv: string): PdfTableData | undefined {
+  const lines = rawCsv
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return undefined;
+  const splitRow = (line: string) => line.split(',').map((cell) => cell.trim()).slice(0, 10);
+  const headers = splitRow(lines[0] ?? '');
+  const rows = lines.slice(1, 101).map(splitRow);
+  if (headers.length === 0) return undefined;
+  return { headers, rows };
+}
+
+/**
+ * Pure client-side vector PDF export powered by jsPDF (MIT, free).
+ * Lazy-imported so initial app bundle stays fast.
+ */
+export async function exportMarkdownWithJsPdf(opts: PdfExportOptions): Promise<void> {
+  const { jsPDF } = await import('jspdf');
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const marginX = 48;
+  const contentW = pageW - marginX * 2;
+  const bottomLimit = pageH - 52;
+  const [ar, ag, ab] = hexToRgb(opts.accentHex);
+
+  // Top accent bar
+  doc.setFillColor(ar, ag, ab);
+  doc.rect(0, 0, pageW, 10, 'F');
+
+  let y = 50;
+
+  // Brand pill
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(ar, ag, ab);
+  doc.text('ROCKAI • PDF STUDIO', marginX, y);
+  y += 20;
+
+  // Title
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(20);
+  doc.setTextColor(24, 24, 27);
+  const titleLines = doc.splitTextToSize(opts.title.trim() || 'RockAI Document', contentW) as string[];
+  doc.text(titleLines, marginX, y);
+  y += titleLines.length * 24 + 4;
+
+  // Subtitle + metadata
+  const metaParts: string[] = [];
+  if (opts.subtitle?.trim()) metaParts.push(opts.subtitle.trim());
+  if (opts.author?.trim()) metaParts.push(`By ${opts.author.trim()}`);
+  metaParts.push(new Date().toLocaleDateString());
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.setTextColor(113, 113, 122);
+  doc.text(metaParts.join('  •  '), marginX, y);
+  y += 14;
+
+  // Divider line
+  doc.setDrawColor(231, 229, 228);
+  doc.setLineWidth(1);
+  doc.line(marginX, y, pageW - marginX, y);
+  y += 22;
+
+  const ensureSpace = (needed: number) => {
+    if (y + needed > bottomLimit) {
+      doc.addPage();
+      doc.setFillColor(ar, ag, ab);
+      doc.rect(0, 0, pageW, 6, 'F');
+      y = 46;
+    }
+  };
+
+  const lines = opts.content.replace(/\r\n/g, '\n').split('\n');
+  let inCode = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```')) {
+      inCode = !inCode;
+      y += inCode ? 4 : 8;
+      continue;
+    }
+
+    if (inCode) {
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(8.8);
+      const wrapped = doc.splitTextToSize(rawLine || ' ', contentW - 18) as string[];
+      const blockH = wrapped.length * 12 + 8;
+      ensureSpace(blockH);
+      doc.setFillColor(245, 245, 244);
+      doc.rect(marginX, y - 9, contentW, blockH, 'F');
+      doc.setTextColor(39, 39, 42);
+      doc.text(wrapped, marginX + 9, y + 1);
+      y += blockH + 2;
+      continue;
+    }
+
+    if (!trimmed) {
+      y += 8;
+      continue;
+    }
+
+    if (/^---+$/.test(trimmed)) {
+      ensureSpace(16);
+      doc.setDrawColor(228, 228, 231);
+      doc.line(marginX, y, pageW - marginX, y);
+      y += 14;
+      continue;
+    }
+
+    const headingMatch = /^(#{1,3})\s+(.*)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1]?.length ?? 2;
+      const text = stripMarkdownInline(headingMatch[2] ?? '');
+      const fontSize = level === 1 ? 15 : level === 2 ? 13 : 11.2;
+      ensureSpace(fontSize + 18);
+      y += 6;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(fontSize);
+      doc.setTextColor(level === 1 ? 24 : ar, level === 1 ? 24 : Math.max(0, ag - 18), level === 1 ? 27 : Math.max(0, ab - 12));
+      const wrapped = doc.splitTextToSize(text, contentW) as string[];
+      doc.text(wrapped, marginX, y);
+      y += wrapped.length * (fontSize + 4) + 4;
+      continue;
+    }
+
+    const bulletMatch = /^[-*•]\s+(.*)$/.exec(trimmed);
+    if (bulletMatch) {
+      const text = stripMarkdownInline(bulletMatch[1] ?? '');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(10.2);
+      doc.setTextColor(39, 39, 42);
+      const wrapped = doc.splitTextToSize(text, contentW - 16) as string[];
+      ensureSpace(wrapped.length * 14 + 4);
+      doc.setFillColor(ar, ag, ab);
+      doc.circle(marginX + 5, y - 3, 2, 'F');
+      doc.text(wrapped, marginX + 14, y);
+      y += wrapped.length * 14 + 3;
+      continue;
+    }
+
+    const plain = stripMarkdownInline(trimmed);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10.2);
+    doc.setTextColor(39, 39, 42);
+    const wrapped = doc.splitTextToSize(plain, contentW) as string[];
+    ensureSpace(wrapped.length * 14.5 + 4);
+    doc.text(wrapped, marginX, y);
+    y += wrapped.length * 14.5 + 4;
+  }
+
+  // Optional simple vector table
+  if (opts.table && opts.table.headers.length > 0) {
+    const cols = opts.table.headers.length;
+    const colW = contentW / cols;
+    ensureSpace(50);
+    y += 10;
+
+    doc.setFillColor(ar, ag, ab);
+    doc.rect(marginX, y - 12, contentW, 22, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.2);
+    doc.setTextColor(255, 255, 255);
+    opts.table.headers.forEach((h, i) => {
+      doc.text(h.slice(0, 26), marginX + i * colW + 6, y + 2);
+    });
+    y += 22;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.8);
+    opts.table.rows.forEach((row, rIdx) => {
+      ensureSpace(22);
+      if (rIdx % 2 === 1) {
+        doc.setFillColor(250, 250, 249);
+        doc.rect(marginX, y - 11, contentW, 20, 'F');
+      }
+      doc.setTextColor(39, 39, 42);
+      for (let i = 0; i < cols; i += 1) {
+        doc.text((row[i] ?? '').slice(0, 28), marginX + i * colW + 6, y + 2);
+      }
+      doc.setDrawColor(231, 229, 228);
+      doc.line(marginX, y + 9, pageW - marginX, y + 9);
+      y += 20;
+    });
+  }
+
+  // Page numbers & footer across every page
+  const totalPages = doc.getNumberOfPages();
+  const footer = opts.footerText?.trim() || 'Generated by RockAI • Free jsPDF Engine';
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    doc.setDrawColor(231, 229, 228);
+    doc.line(marginX, pageH - 36, pageW - marginX, pageH - 36);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(161, 161, 170);
+    doc.text(footer, marginX, pageH - 22);
+    doc.text(`Page ${p} of ${totalPages}`, pageW - marginX, pageH - 22, { align: 'right' });
+  }
+
+  doc.save(`${slugifyPdfName(opts.title)}.pdf`);
+}
+
+/**
+ * Strips script execution vectors so pasted HTML renders safely inside
+ * a sandboxed preview / print iframe with zero JavaScript execution.
+ */
+export function sanitizeHtmlForPrint(rawHtml: string): string {
+  return rawHtml
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<object\b[\s\S]*?<\/object>/gi, '')
+    .replace(/<embed\b[^>]*>/gi, '')
+    .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*["']\s*(?:javascript|vbscript):[^"']*["']/gi, '$1="#"');
+}
+
+/**
+ * Triggers native browser vector Print-to-PDF on sanitized HTML/CSS without
+ * needing a heavy ~300 MB Puppeteer/Chromium runtime on Render free tier.
+ */
+export function exportHtmlWithPrintEngine(rawHtml: string, title = 'RockAI Document'): void {
+  const safeBody = sanitizeHtmlForPrint(rawHtml);
+  const fullDoc = safeBody.toLowerCase().includes('<html')
+    ? safeBody
+    : `<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${title.replace(/[<>&"]/g, '')}</title><style>@page{size:A4;margin:16mm;}body{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#18181b;margin:0;}</style></head><body>${safeBody}</body></html>`;
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.setAttribute('sandbox', 'allow-same-origin allow-modals');
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentDocument;
+  if (!doc) {
+    iframe.remove();
+    return;
+  }
+  doc.open();
+  doc.write(fullDoc);
+  doc.close();
+
+  window.setTimeout(() => {
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+    window.setTimeout(() => iframe.remove(), 1200);
+  }, 250);
+}
+
+/**
+ * Calls the Node.js backend PDFKit API (POST /api/v1/pdf/generate) and downloads
+ * the genuine server-generated vector PDF.
+ */
+export async function requestServerPdfKit(opts: PdfExportOptions): Promise<void> {
+  const resp = await apiClient.post(
+    '/pdf/generate',
+    {
+      title: opts.title,
+      subtitle: opts.subtitle,
+      author: opts.author,
+      accentColor: opts.accentHex || '#c96d1b',
+      markdown: opts.content,
+      footerText: opts.footerText,
+      table: opts.table,
+    },
+    { responseType: 'blob' },
+  );
+
+  const blob = new Blob([resp.data as BlobPart], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${slugifyPdfName(opts.title)}.pdf`;
+  a.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
