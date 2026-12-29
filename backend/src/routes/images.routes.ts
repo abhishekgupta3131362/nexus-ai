@@ -9,6 +9,7 @@ import type { AuditService } from '../services/audit.service.js';
 import type { CacheService } from '../services/cache.service.js';
 
 const IMAGE_PROVIDER_VALUES = [
+  'wikimedia',
   'nvidia_kontext',
   'nvidia_sd35',
   'zhipu',
@@ -129,7 +130,7 @@ export function createImagesRouter(
       }
       const payload = (await upstream.json()) as { data: unknown[] };
       if (cache && Array.isArray(payload.data) && payload.data.length > 0) {
-        await cache.setJson(cacheKey, payload, 300);
+        await cache.setJson(cacheKey, payload, 30);
         res.setHeader('X-Cache', 'MISS');
         res.setHeader('X-Cache-Store', cache.storeMode);
       }
@@ -251,6 +252,7 @@ export function createImagesRouter(
         width: number;
         height: number;
         latencyMs: number;
+        fallbackNotice?: string;
       };
 
       const saved = await prisma.generatedImage.create({
@@ -294,6 +296,7 @@ export function createImagesRouter(
         latencyMs: saved.latencyMs,
         isFavorite: saved.isFavorite,
         createdAt: saved.createdAt,
+        ...(data.fallbackNotice ? { fallbackNotice: data.fallbackNotice } : {}),
       });
     } catch (err) {
       logger.error(

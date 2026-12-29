@@ -22,6 +22,7 @@ from app.services.image_gen import (
     ImageGenerationError,
     _build_provider_order,
     _detect_image_mime,
+    _looks_like_real_photo_lookup,
     generate_image,
     list_image_providers,
 )
@@ -85,6 +86,7 @@ def test_list_image_providers_never_leaks_keys(monkeypatch):
     assert "secret-zhipu-value" not in serialized
     ids = {p["id"] for p in providers}
     assert {
+        "wikimedia",
         "nvidia_sd35",
         "nvidia_kontext",
         "replicate",
@@ -330,12 +332,92 @@ async def test_nvidia_sd35_generates_valid_base64_image():
         patch("app.services.image_gen.get_settings", return_value=fake_settings),
         patch("app.services.image_gen.httpx.AsyncClient", return_value=mock_client),
     ):
-        img = await generate_image("cinematic portrait at golden hour", aspect_ratio="16:9")
+        img = await generate_image("cinematic portrait at golden hour", aspect_ratio="4:3")
 
     assert img.provider == "nvidia_sd35"
     assert img.model == "stabilityai/stable-diffusion-3.5-large"
     assert img.mime_type == "image/jpeg"
     assert mock_client.post.call_args[0][0].endswith("/stabilityai/stable-diffusion-3.5-large")
+    sent_json = mock_client.post.call_args.kwargs["json"]
+    assert sent_json["mode"] == "base"
+    assert sent_json["aspect_ratio"] == "3:2"
+
+
+@pytest.mark.asyncio
+async def test_wikimedia_lookup_returns_real_photo_for_entity_queries():
+    assert _looks_like_real_photo_lookup("modi") is True
+    assert _looks_like_real_photo_lookup("mahatma gandhi") is True
+    assert _looks_like_real_photo_lookup("cute puppy") is False
+    assert _looks_like_real_photo_lookup("a neon city") is False
+    assert _looks_like_real_photo_lookup("modi wearing sunglasses") is False
+
+    wiki_json = {
+        "query": {
+            "pages": {
+                "1": {
+                    "index": 1,
+                    "title": "Narendra Modi",
+                    "thumbnail": {"source": "https://upload.wikimedia.org/wikipedia/commons/modi.jpg"},
+                }
+            }
+        }
+    }
+    search_resp = MagicMock()
+    search_resp.status_code = 200
+    search_resp.json.return_value = wiki_json
+
+    dl_resp = MagicMock()
+    dl_resp.status_code = 200
+    dl_resp.content = FAKE_JPEG
+    dl_resp.headers = {"content-type": "image/jpeg"}
+
+    mock_client = AsyncMock()
+    mock_client.get.side_effect = [search_resp, dl_resp]
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    fake_settings = _blank_settings()
+    with (
+        patch("app.services.image_gen.get_settings", return_value=fake_settings),
+        patch("app.services.image_gen.httpx.AsyncClient", return_value=mock_client),
+    ):
+        img = await generate_image("modi", aspect_ratio="1:1")
+
+    assert img.provider == "wikimedia"
+    assert "Narendra Modi" in img.model
+    assert img.mime_type == "image/jpeg"
+
+
+@pytest.mark.asyncio
+async def test_auto_mode_sets_fallback_notice_when_primary_fails():
+    fake_settings = _blank_settings(
+        nvidia_api_key="nvapi-test",
+        cloudflare_account_id="abcdef1234567890",
+        cloudflare_api_token="cf-tok",
+    )
+    cf_img_resp = MagicMock()
+    cf_img_resp.status_code = 200
+    cf_img_resp.headers = {"content-type": "application/json"}
+    cf_img_resp.json.return_value = {"result": {"image": base64.b64encode(FAKE_JPEG).decode("ascii")}}
+
+    mock_client = AsyncMock()
+    mock_client.post.return_value = cf_img_resp
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    with (
+        patch("app.services.image_gen.get_settings", return_value=fake_settings),
+        patch(
+            "app.services.image_gen._generate_nvidia_sd35",
+            side_effect=ImageGenerationError("nvidia_sd35", "HTTP 403 forbidden"),
+        ),
+        patch("app.services.image_gen.httpx.AsyncClient", return_value=mock_client),
+    ):
+        img = await generate_image("a neon futuristic city", aspect_ratio="1:1")
+
+    assert img.provider == "cloudflare"
+    assert img.fallback_notice is not None
+    assert "nvidia_sd35" in img.fallback_notice
 
 
 @pytest.mark.asyncio
@@ -485,7 +567,7 @@ def test_images_api_requires_internal_secret_when_configured(monkeypatch):
         headers={"X-Internal-Secret": "top-secret-internal-token"},
     )
     assert r2.status_code == 200
-    assert len(r2.json()["data"]) == 11
+    assert len(r2.json()["data"]) == 12
 
     r3 = client.post(
         "/internal/v1/images/generate",

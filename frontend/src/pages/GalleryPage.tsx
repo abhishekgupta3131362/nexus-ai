@@ -339,6 +339,7 @@ export function GalleryPage() {
           className="rounded-xl border border-[#eceae6] bg-white px-3 py-2 text-xs font-medium text-zinc-700"
         >
           <option value="">All Providers</option>
+          <option value="wikimedia">Wikimedia (Real Photos)</option>
           <option value="nvidia_sd35">NVIDIA SD 3.5 Large</option>
           <option value="nvidia_kontext">NVIDIA FLUX Kontext</option>
           <option value="replicate">Replicate FLUX.1 Pro</option>

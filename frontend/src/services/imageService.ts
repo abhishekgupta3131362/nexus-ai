@@ -3,6 +3,7 @@ import type { GeneratedImagePayload } from '@/types/chat';
 
 export type ImageProviderId =
   | 'auto'
+  | 'wikimedia'
   | 'nvidia_sd35'
   | 'nvidia_kontext'
   | 'replicate'

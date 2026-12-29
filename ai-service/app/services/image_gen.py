@@ -7,7 +7,7 @@ import base64
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Literal, Optional, Tuple
 from urllib.parse import quote
 
@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 ImageProviderId = Literal[
     "auto",
+    "wikimedia",
     "nvidia_kontext",
     "nvidia_sd35",
     "zhipu",
@@ -57,6 +58,7 @@ _REPLICATE_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{6,120}$")
 _NVIDIA_GENAI_MODEL_RE = re.compile(r"^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$")
 _DATA_IMAGE_RE = re.compile(r"^data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$")
 _EXPLICIT_PROVIDERS = (
+    "wikimedia",
     "nvidia_kontext",
     "nvidia_sd35",
     "zhipu",
@@ -70,6 +72,17 @@ _EXPLICIT_PROVIDERS = (
     "pollinations",
 )
 _NEGATIVE_QUALITY_PROMPT = "blurry, low quality, distorted, deformed, watermark, text artifacts"
+_NVIDIA_SD35_ASPECT_RATIOS: Dict[str, str] = {
+    "1:1": "1:1",
+    "16:9": "16:9",
+    "9:16": "9:16",
+    "4:3": "3:2",
+    "3:4": "2:3",
+}
+_CREATIVE_STYLE_CUES_RE = re.compile(
+    r"\b(?:cyberpunk|anime|cartoon|neon|3d|render|painting|drawing|sketch|logo|icon|avatar|poster|wallpaper|futuristic|fantasy|sci-?fi|riding|flying|wearing|holding|walking|running|sitting|standing|playing|fighting|eating|dancing|sunset|sunrise|minimalist|abstract|cinematic|cute|glowing|glass|robot|cat|dog|puppy|kitten|orb|desk|office|car|mountain|spaceship|astronaut|dragon|monster|superhero|pixel|watercolor|oil|comic|vector|illustration|art|style|aesthetic|meme|with|on|in|at|under|holding)\b",
+    re.IGNORECASE,
+)
 
 ASPECT_DIMENSIONS: Dict[str, Tuple[int, int]] = {
     "1:1": (1024, 1024),
@@ -126,6 +139,7 @@ class GeneratedImage:
     width: int
     height: int
     latency_ms: int
+    fallback_notice: Optional[str] = None
 
 
 class ImageGenerationError(Exception):
@@ -181,6 +195,13 @@ def list_image_providers() -> List[Dict[str, Any]]:
     has_polli_key = bool((settings.pollinations_api_key or "").strip())
 
     return [
+        {
+            "id": "wikimedia",
+            "label": "Wikimedia • Real Photo Search (Free)",
+            "model": "en.wikipedia.org pageimages",
+            "available": True,
+            "note": "Exact real photos for famous people, monuments & places (zero key needed)",
+        },
         {
             "id": "nvidia_sd35",
             "label": "NVIDIA • Stable Diffusion 3.5 Large",
@@ -261,6 +282,21 @@ def list_image_providers() -> List[Dict[str, Any]]:
     ]
 
 
+def _looks_like_real_photo_lookup(prompt: str) -> bool:
+    """True for short proper-noun entity queries like 'modi', 'mahatma gandhi', 'taj mahal'."""
+    clean = (prompt or "").strip()
+    if not clean or len(clean) > 42:
+        return False
+    words = [w for w in clean.split() if w]
+    if len(words) < 1 or len(words) > 4:
+        return False
+    if any(ch in clean for ch in (",", ";", ":", '"', "'", "?", "!")):
+        return False
+    if _CREATIVE_STYLE_CUES_RE.search(clean):
+        return False
+    return True
+
+
 def _build_provider_order(
     preferred: Optional[str],
     settings: Settings,
@@ -318,6 +354,81 @@ def _extract_nvidia_image_bytes(payload: Any, provider_id: str) -> Tuple[bytes, 
     return raw, mime
 
 
+async def _generate_wikimedia(
+    prompt: str,
+    aspect_ratio: str,
+) -> GeneratedImage:
+    """Fetches a real public Wikipedia/Wikimedia Commons photo for famous people, places & entities."""
+    width, height = _resolve_dimensions(aspect_ratio)
+    headers = {"User-Agent": "RockAI/1.0 (https://nexus-ai-frontend-haen.onrender.com)"}
+    started = time.perf_counter()
+
+    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True, headers=headers) as client:
+        resp = await client.get(
+            "https://en.wikipedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": prompt,
+                "gsrlimit": "5",
+                "prop": "pageimages",
+                "piprop": "thumbnail|original",
+                "pithumbsize": "1024",
+                "format": "json",
+            },
+        )
+        if resp.status_code != 200:
+            raise ImageGenerationError("wikimedia", f"Wikipedia lookup failed (HTTP {resp.status_code}).")
+
+        pages_map = ((resp.json() or {}).get("query") or {}).get("pages") or {}
+        if not isinstance(pages_map, dict) or not pages_map:
+            raise ImageGenerationError("wikimedia", f"No Wikipedia photo found for '{prompt}'.", status_code=404)
+
+        pages = sorted(pages_map.values(), key=lambda p: int(p.get("index") or 999))
+        query_tokens = [tok for tok in re.split(r"[^a-z0-9]+", prompt.lower()) if len(tok) >= 3]
+        chosen_url: Optional[str] = None
+        chosen_title = ""
+
+        for page in pages:
+            title = str(page.get("title") or "").strip()
+            low_title = title.lower()
+            if query_tokens and not any(tok in low_title for tok in query_tokens):
+                continue
+            thumb = page.get("thumbnail") if isinstance(page.get("thumbnail"), dict) else {}
+            orig = page.get("original") if isinstance(page.get("original"), dict) else {}
+            cand_url = str(thumb.get("source") or orig.get("source") or "").strip()
+            low_url = cand_url.lower().split("?", 1)[0]
+            if not cand_url.startswith("https://upload.wikimedia.org/"):
+                continue
+            if low_url.endswith((".svg", ".tif", ".tiff", ".pdf", ".gif")):
+                continue
+            chosen_url = cand_url
+            chosen_title = title
+            break
+
+        if not chosen_url:
+            raise ImageGenerationError("wikimedia", f"No suitable real photo found on Wikimedia for '{prompt}'.", status_code=404)
+
+        dl = await client.get(chosen_url)
+        if dl.status_code != 200:
+            raise ImageGenerationError("wikimedia", f"Failed to download Wikimedia photo (HTTP {dl.status_code}).")
+        raw = dl.content
+        mime = _detect_image_mime(raw, (dl.headers.get("content-type") or "").lower())
+        if not mime:
+            raise ImageGenerationError("wikimedia", "Wikimedia returned invalid image bytes.")
+
+    return GeneratedImage(
+        image_data_url=_to_data_url(raw, mime),
+        mime_type=mime,
+        provider="wikimedia",
+        model=f"Wikipedia • {chosen_title}"[:110],
+        prompt=prompt,
+        width=width,
+        height=height,
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+
+
 async def _generate_nvidia_sd35(
     prompt: str,
     aspect_ratio: str,
@@ -336,25 +447,35 @@ async def _generate_nvidia_sd35(
         else default_model
     )
     url = f"https://ai.api.nvidia.com/v1/genai/{model_name}"
+    nim_ratio = _NVIDIA_SD35_ASPECT_RATIOS.get(aspect_ratio, "1:1")
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    primary_payload = {
+        "prompt": prompt,
+        "negative_prompt": _NEGATIVE_QUALITY_PROMPT,
+        "mode": "base",
+        "cfg_scale": 4.5,
+        "aspect_ratio": nim_ratio,
+        "seed": 0,
+        "steps": 30,
+    }
     started = time.perf_counter()
 
     async with httpx.AsyncClient(timeout=55.0) as client:
-        resp = await client.post(
-            url,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Accept": "application/json",
-                "Content-Type": "application/json",
-            },
-            json={
+        resp = await client.post(url, headers=headers, json=primary_payload)
+        # Retry once with minimal schema if NIM variant rejects 'mode' or 'negative_prompt'
+        if resp.status_code == 422 and any(k in resp.text.lower() for k in ("mode", "negative_prompt", "extra")):
+            minimal_payload = {
                 "prompt": prompt,
-                "negative_prompt": _NEGATIVE_QUALITY_PROMPT,
-                "cfg_scale": 5.0,
-                "aspect_ratio": aspect_ratio,
+                "cfg_scale": 4.5,
+                "aspect_ratio": nim_ratio,
                 "seed": 0,
                 "steps": 30,
-            },
-        )
+            }
+            resp = await client.post(url, headers=headers, json=minimal_payload)
 
     if resp.status_code != 200:
         raise ImageGenerationError(
@@ -1129,22 +1250,33 @@ async def generate_image(
     safe_ratio = aspect_ratio if aspect_ratio in ASPECT_DIMENSIONS else "1:1"
     effective_provider = (preferred_provider or settings.image_provider or "auto").lower().strip()
     is_auto = effective_provider == "auto"
+    has_ref_image = bool(image_data_url and _DATA_IMAGE_RE.match(image_data_url.strip()))
     raw_order = _build_provider_order(
         preferred_provider,
         settings,
-        has_ref_image=bool(image_data_url and _DATA_IMAGE_RE.match(image_data_url.strip())),
+        has_ref_image=has_ref_image,
     )
     errors: List[str] = []
+    fallback_causes: List[str] = []
 
     if is_auto:
         order, skipped_msgs = filter_ready_keys(raw_order, "img")
         errors.extend(skipped_msgs)
+        # For short real-world entity names (e.g. "modi", "mahatma gandhi", "taj mahal"),
+        # check Wikimedia Commons/Wikipedia first for an exact authentic photo instead of drawing a random face.
+        if not has_ref_image and _looks_like_real_photo_lookup(clean_prompt):
+            try:
+                return await _generate_wikimedia(clean_prompt, safe_ratio)
+            except ImageGenerationError as wiki_exc:
+                logger.info("Wikimedia auto-lookup skipped for %r: %s", clean_prompt, wiki_exc.message)
     else:
         order = raw_order
 
     for pid in order:
         try:
-            if pid == "nvidia_sd35":
+            if pid == "wikimedia":
+                img = await _generate_wikimedia(clean_prompt, safe_ratio)
+            elif pid == "nvidia_sd35":
                 img = await _generate_nvidia_sd35(clean_prompt, safe_ratio, settings, requested_model)
             elif pid == "nvidia_kontext":
                 img = await _generate_nvidia_kontext(clean_prompt, safe_ratio, settings, image_data_url, requested_model)
@@ -1169,6 +1301,8 @@ async def generate_image(
             else:
                 continue
             clear_cooldown(f"img:{pid}")
+            if fallback_causes:
+                return replace(img, fallback_notice=f"Fallback from {fallback_causes[0][:140]}")
             return img
         except ImageGenerationError as exc:
             logger.warning("Image provider %s failed: %s", pid, exc.message)
@@ -1178,14 +1312,18 @@ async def generate_image(
                     mark_cooldown(f"img:{pid}", cd_secs, cd_reason)
             elif not is_auto:
                 raise
-            errors.append(f"{pid}: {exc.message}")
+            detail = f"{pid}: {exc.message}"
+            errors.append(detail)
+            fallback_causes.append(detail)
         except Exception as exc:
             msg = str(exc).replace("\n", " ")[:180]
             logger.warning("Unexpected error from image provider %s: %s", pid, msg)
             cd_secs, cd_reason = classify_cooldown_seconds(msg, is_image=True)
             if cd_secs > 0:
                 mark_cooldown(f"img:{pid}", cd_secs, cd_reason)
-            errors.append(f"{pid}: {msg}")
+            detail = f"{pid}: {msg}"
+            errors.append(detail)
+            fallback_causes.append(detail)
 
     raise ImageGenerationError(
         "all",

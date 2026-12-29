@@ -78,6 +78,12 @@ export function GeneratedImageCard({ image, dark = false }: GeneratedImageCardPr
           <span className="font-semibold">Prompt:</span> {image.prompt}
         </p>
 
+        {image.fallbackNotice && (
+          <p className="rounded-lg border border-amber-300/70 bg-amber-50 px-2.5 py-1 text-[11px] text-amber-800">
+            ⚠️ {image.fallbackNotice}
+          </p>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div className={`inline-flex flex-wrap items-center gap-1.5 text-[10px] ${metaClass}`}>
             <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-700">

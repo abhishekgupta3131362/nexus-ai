@@ -25,6 +25,7 @@ class ImageGenerateRequest(BaseModel):
     provider: Optional[
         Literal[
             "auto",
+            "wikimedia",
             "nvidia_kontext",
             "nvidia_sd35",
             "zhipu",
@@ -104,4 +105,5 @@ async def generate_image_endpoint(
         "width": result.width,
         "height": result.height,
         "latencyMs": result.latency_ms,
+        **({"fallbackNotice": result.fallback_notice} if result.fallback_notice else {}),
     }

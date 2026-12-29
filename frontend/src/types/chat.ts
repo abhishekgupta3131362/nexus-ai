@@ -35,6 +35,7 @@ export interface GeneratedImagePayload {
   latencyMs: number;
   isFavorite?: boolean;
   createdAt?: string;
+  fallbackNotice?: string;
 }
 
 export interface GeneratedPdfPayload {
