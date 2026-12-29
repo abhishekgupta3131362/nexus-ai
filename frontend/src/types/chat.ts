@@ -43,7 +43,10 @@ export interface GeneratedPdfPayload {
   markdown: string;
   pageCount: number;
   sizeBytes: number;
-  blobUrl: string;
+  blobUrl?: string;
+  downloadUrl?: string;
+  previewUrl?: string;
+  expiresAt?: string;
   engine: 'jspdf' | 'pdfkit';
 }
 

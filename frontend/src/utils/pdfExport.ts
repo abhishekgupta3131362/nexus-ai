@@ -2,8 +2,8 @@ import { apiClient } from '@/services/apiClient';
 import type { GeneratedPdfPayload } from '@/types/chat';
 
 export interface PdfIntent {
-  mode: 'export_previous' | 'generate_topic';
-  topic?: string;
+  mode: 'export_previous' | 'answer_and_pdf';
+  prompt?: string;
 }
 
 /**
@@ -18,12 +18,18 @@ export function inferPdfTitle(markdown: string, fallback = 'RockAI Document'): s
 
 /**
  * Detects English/Hinglish requests asking for a downloadable PDF file or link
- * so RockAI generates a real binary PDF instead of hallucinating base64 text.
+ * so RockAI attaches a REAL clickable HTTPS download link (via PDFKit API, with
+ * jsPDF fallback) instead of dumping base64 text or confusing instructions.
  */
-export function detectPdfRequest(input: string): PdfIntent | null {
+export function detectPdfRequest(input: string, hasPriorAssistant = false): PdfIntent | null {
   const text = input.trim();
-  if (!text || text.length > 260) return null;
-  if (!/\bpdf\b/i.test(text)) return null;
+  if (!text || text.length > 400) return null;
+
+  const mentionsPdf = /\bpdf\b/i.test(text);
+  const mentionsDownloadLink = /\b(download(?:able)?\s+link|link\s+to\s+download|give\s+(?:me\s+)?(?:the\s+)?link)\b/i.test(
+    text,
+  );
+  if (!mentionsPdf && !(mentionsDownloadLink && hasPriorAssistant)) return null;
 
   // Ignore conceptual questions about PDF libraries/formats
   if (/^(?:what|why|how\s+does|compare|difference|explain\s+pdf|which\s+pdf|is\s+pdf)\b/i.test(text)) {
@@ -36,33 +42,23 @@ export function detectPdfRequest(input: string): PdfIntent | null {
     );
   if (!hasAction) return null;
 
-  // Topic phrasing: "give me a downloadable pdf on Newton's laws", "pdf about ML"
-  const topicEn = /\bpdf\s+(?:file\s+|document\s+|notes\s+|link\s+)?(?:on|about|for|of|regarding|explaining|covering)\s+(.+)$/i.exec(
-    text,
-  );
-  if (topicEn?.[1]) {
-    const cleaned = topicEn[1].replace(/[?.!]+$/, '').trim();
-    const isSelfRef = /^(?:this|that|it|above|previous|last|answer|response|chat|that\s+answer|this\s+answer|previous\s+answer|last\s+response|the\s+above|the\s+previous|your\s+answer|my\s+answer)$/i.test(
-      cleaned,
-    );
-    if (!isSelfRef && cleaned.length >= 3) {
-      return { mode: 'generate_topic', topic: cleaned };
-    }
+  // Short self-referencing commands export the previous AI response immediately
+  const cleanedSelfRef = text
+    .toLowerCase()
+    .replace(
+      /\b(please|just|can|could|you|me|a|an|the|for|of|as|into|to|this|that|it|above|previous|last|response|answer|chat|give|send|provide|make|create|generate|export|convert|save|turn|download|downloadable|pdf|file|document|link|now|only|banao|bana|do|de|chahiye|iska|iski|iske|ye|yeh)\b/g,
+      ' ',
+    )
+    .replace(/[^a-z0-9]/g, ' ')
+    .trim();
+
+  if (!cleanedSelfRef) {
+    return { mode: 'export_previous' };
   }
 
-  // Hinglish topic phrasing: "newton laws ka pdf banao" / "python ke pdf do"
-  const topicHi = /^(.+?)\s+(?:ka|ki|ke)\s+(?:downloadable\s+)?pdf\s+(?:banao|bana\s+do|banade|do|de\s+do|chahiye|link)/i.exec(
-    text,
-  );
-  if (topicHi?.[1]) {
-    const cleaned = topicHi[1].trim();
-    const isSelfRef = /^(?:is|iska|iske|iski|ye|yeh|upar|previous|last|response|answer)$/i.test(cleaned);
-    if (!isSelfRef && cleaned.length >= 3) {
-      return { mode: 'generate_topic', topic: cleaned };
-    }
-  }
-
-  return { mode: 'export_previous' };
+  // Anything substantive (e.g. "explain Dandi March and give pdf", "newton laws ka pdf banao")
+  // streams the complete answer first AND attaches a real downloadable PDF link underneath.
+  return { mode: 'answer_and_pdf', prompt: text };
 }
 
 /**
@@ -352,11 +348,55 @@ export async function buildGeneratedPdfPayload(opts: PdfExportOptions): Promise<
 
 export async function exportMarkdownWithJsPdf(opts: PdfExportOptions): Promise<void> {
   const built = await buildGeneratedPdfPayload(opts);
+  const href = built.blobUrl || built.downloadUrl;
+  if (!href) return;
   const a = document.createElement('a');
-  a.href = built.blobUrl;
+  a.href = href;
   a.download = built.filename;
   a.click();
-  window.setTimeout(() => URL.revokeObjectURL(built.blobUrl), 1500);
+  if (built.blobUrl) {
+    const urlToRevoke = built.blobUrl;
+    window.setTimeout(() => URL.revokeObjectURL(urlToRevoke), 1500);
+  }
+}
+
+/**
+ * Generates a REAL shareable HTTPS PDF download link via the Node.js PDFKit API
+ * (1-hour TTL opaque token, works in any browser tab), gracefully falling back
+ * to a client-side jsPDF blob URL if the backend link call fails.
+ */
+export async function createServerPdfLink(opts: PdfExportOptions): Promise<GeneratedPdfPayload> {
+  try {
+    const { data } = await apiClient.post<{
+      filename: string;
+      downloadUrl: string;
+      previewUrl: string;
+      pageCount: number;
+      sizeBytes: number;
+      expiresAt: string;
+    }>('/pdf/create-link', {
+      title: opts.title.trim() || 'RockAI Document',
+      subtitle: opts.subtitle,
+      author: opts.author,
+      accentColor: opts.accentHex || '#c96d1b',
+      markdown: opts.content,
+      footerText: opts.footerText,
+      table: opts.table,
+    });
+    return {
+      title: opts.title.trim() || 'RockAI Document',
+      filename: data.filename,
+      markdown: opts.content,
+      pageCount: data.pageCount,
+      sizeBytes: data.sizeBytes,
+      downloadUrl: data.downloadUrl,
+      previewUrl: data.previewUrl,
+      expiresAt: data.expiresAt,
+      engine: 'pdfkit',
+    };
+  } catch {
+    return buildGeneratedPdfPayload(opts);
+  }
 }
 
 /**

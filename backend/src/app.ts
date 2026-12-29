@@ -25,7 +25,7 @@ import { createDocumentsRouter } from './routes/documents.routes.js';
 import { createHealthRouter, type HealthDependencies } from './routes/health.js';
 import { createImagesRouter } from './routes/images.routes.js';
 import { createOrganizationsRouter } from './routes/organizations.routes.js';
-import { createPdfRouter } from './routes/pdf.routes.js';
+import { createPdfPublicRouter, createPdfRouter } from './routes/pdf.routes.js';
 import { createPluginsRouter } from './routes/plugins.routes.js';
 import { createRagRouter } from './routes/rag.routes.js';
 import { createUsersRouter } from './routes/users.routes.js';
@@ -106,6 +106,9 @@ export function createApp({
 
   // Health endpoint (always mounted)
   app.use('/api/v1', createHealthRouter(healthDeps));
+
+  // Public opaque-token PDF download links (1h TTL, 144-bit token)
+  app.use('/api/v1/pdf', createPdfPublicRouter());
 
   // Phase 3 Auth, Users & Multi-Tenant Organizations
   if (prisma) {

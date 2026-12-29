@@ -38,7 +38,7 @@ import {
   type PastedScreenshot,
 } from '@/utils/clipboardImage';
 import {
-  buildGeneratedPdfPayload,
+  createServerPdfLink,
   detectPdfRequest,
   exportMarkdownWithJsPdf,
   inferPdfTitle,
@@ -216,7 +216,10 @@ export function DashboardPage() {
 
     const q = raw || 'Analyze this screenshot carefully, extract key text or errors, and explain clearly.';
 
-    const autoPdf = !shot ? detectPdfRequest(q) : null;
+    const hasPriorAssistant = turns.some(
+      (t) => t.role === 'ASSISTANT' && !t.generatedImage && !t.generatedPdf && t.content.trim().length > 0,
+    );
+    const autoPdf = !shot ? detectPdfRequest(q, hasPriorAssistant) : null;
     if (autoPdf) {
       setPrompt('');
       setUploadNote('');
@@ -234,13 +237,13 @@ export function DashboardPage() {
             {
               id: assistantTurnId,
               role: 'ASSISTANT',
-              content: 'Tell me what topic you want in the PDF (e.g. *"give me a downloadable pdf on Newton\'s laws"*), or ask a question first and then click **PDF**!',
+              content: 'Tell me what topic you want in the PDF — e.g. *"Dandi March notes and give PDF link"*.',
             },
           ]);
           return;
         }
         setStreaming(true);
-        setStreamStatus('Building real downloadable PDF…');
+        setStreamStatus('Creating direct PDF download link…');
         setTurns((prev) => [
           ...prev,
           { id: userTurnId, role: 'USER', content: q },
@@ -248,7 +251,7 @@ export function DashboardPage() {
         ]);
         try {
           const pdfTitle = inferPdfTitle(lastAssistant.content, 'RockAI Notes');
-          const builtPdf = await buildGeneratedPdfPayload({
+          const builtPdf = await createServerPdfLink({
             title: pdfTitle,
             subtitle: 'Exported from RockAI Conversation',
             content: lastAssistant.content,
@@ -256,13 +259,21 @@ export function DashboardPage() {
           setTurns((prev) =>
             prev.map((t) =>
               t.id === assistantTurnId
-                ? { ...t, content: 'Your PDF is ready — click **Download PDF** below.', provider: 'jsPDF', model: 'vector', generatedPdf: builtPdf }
+                ? {
+                    ...t,
+                    content: builtPdf.downloadUrl
+                      ? 'Here is your direct downloadable PDF link:'
+                      : 'Your PDF is ready — click **Download PDF** below.',
+                    provider: builtPdf.engine,
+                    model: 'vector',
+                    generatedPdf: builtPdf,
+                  }
                 : t,
             ),
           );
         } catch {
           setTurns((prev) =>
-            prev.map((t) => (t.id === assistantTurnId ? { ...t, content: '⚠️ Failed to build PDF file.' } : t)),
+            prev.map((t) => (t.id === assistantTurnId ? { ...t, content: '⚠️ Failed to create PDF link.' } : t)),
           );
         } finally {
           setStreamStatus('');
@@ -271,10 +282,9 @@ export function DashboardPage() {
         return;
       }
 
-      // generate_topic mode: draft clean Markdown then build real binary PDF automatically
-      const topic = autoPdf.topic || q;
+      // answer_and_pdf mode: stream the complete answer AND attach a real clickable PDF download link right underneath
       setStreaming(true);
-      setStreamStatus(`Generating PDF about "${topic}"…`);
+      setStreamStatus('Generating answer & PDF download link…');
       setTurns((prev) => [
         ...prev,
         { id: userTurnId, role: 'USER', content: q },
@@ -287,8 +297,8 @@ export function DashboardPage() {
         await streamChatMessage(
           {
             conversationId: activeConvId ?? undefined,
-            content: `Write a complete, well-structured Markdown document (with # title, ## sections, bullet points, formulas if relevant, and examples) about: ${topic}. NEVER include base64 strings or fake download links.`,
-            mode: 'keyword',
+            content: q,
+            mode: useKnowledge ? 'hybrid' : 'keyword',
             allowGeneralKnowledge: true,
             provider: selectedProvider,
           },
@@ -299,13 +309,18 @@ export function DashboardPage() {
             },
             onStatus: (msg) => setStreamStatus(msg),
             onToken: (delta) => {
+              setStreamStatus('');
               mdBuffer += delta;
+              setTurns((prev) =>
+                prev.map((t) => (t.id === assistantTurnId ? { ...t, content: t.content + delta } : t)),
+              );
             },
             onCitation: () => undefined,
             onCompleted: (done) => {
               const finalMd = (done.content || mdBuffer).trim();
-              const pdfTitle = inferPdfTitle(finalMd, topic);
-              void buildGeneratedPdfPayload({
+              const pdfTitle = inferPdfTitle(finalMd, q.slice(0, 60));
+              setStreamStatus('Attaching downloadable PDF link…');
+              void createServerPdfLink({
                 title: pdfTitle,
                 subtitle: `Generated by RockAI (${done.provider ?? 'ai'})`,
                 content: finalMd,
@@ -316,7 +331,7 @@ export function DashboardPage() {
                       t.id === assistantTurnId
                         ? {
                             ...t,
-                            content: `Here is your downloadable PDF on **${pdfTitle}**.`,
+                            content: finalMd,
                             provider: done.provider,
                             model: done.model,
                             generatedPdf: builtPdf,
@@ -325,11 +340,7 @@ export function DashboardPage() {
                     ),
                   );
                 })
-                .catch(() => {
-                  setTurns((prev) =>
-                    prev.map((t) => (t.id === assistantTurnId ? { ...t, content: finalMd } : t)),
-                  );
-                });
+                .finally(() => setStreamStatus(''));
             },
             onError: (err) => {
               setTurns((prev) =>
