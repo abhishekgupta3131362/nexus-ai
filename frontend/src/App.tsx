@@ -20,6 +20,7 @@ import { UnauthorizedPage } from '@/pages/UnauthorizedPage';
 import { VerifyEmailPage } from '@/pages/VerifyEmailPage';
 import { VoiceAssistantPage } from '@/pages/VoiceAssistantPage';
 import { WorkflowsPage } from '@/pages/WorkflowsPage';
+import { isAccessTokenExpiringSoon, refreshAccessTokenSingleFlight } from '@/services/apiClient';
 import { refreshSession } from '@/services/authService';
 
 export function App() {
@@ -30,6 +31,23 @@ export function App() {
       .then((data) => setSession(data))
       .catch(() => clearSession());
   }, [setSession, clearSession]);
+
+  // Proactively keep the short-lived in-memory access token fresh while tab is open
+  // or immediately when returning from sleep/background so chat streams never hit 401.
+  useEffect(() => {
+    const checkAndRefresh = () => {
+      const token = useAuthStore.getState().accessToken;
+      if (token && isAccessTokenExpiringSoon(token, 120)) {
+        void refreshAccessTokenSingleFlight();
+      }
+    };
+    const timer = window.setInterval(checkAndRefresh, 60_000);
+    document.addEventListener('visibilitychange', checkAndRefresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', checkAndRefresh);
+    };
+  }, []);
 
   return (
     <BrowserRouter>

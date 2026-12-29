@@ -1,5 +1,4 @@
-import { useAuthStore } from '@/contexts/authStore';
-import { apiClient } from '@/services/apiClient';
+import { apiClient, authenticatedFetch } from '@/services/apiClient';
 import type { ChatMessageItem, ConversationItem, MessageCitationItem } from '@/types/chat';
 import { envConfig } from '@/utils/env';
 
@@ -78,24 +77,21 @@ export async function streamChatMessage(
   signal: AbortSignal,
   handlers: StreamHandlers,
 ): Promise<void> {
-  const { accessToken, activeOrgId, csrfToken } = useAuthStore.getState();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'text/event-stream',
-  };
-  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-  if (activeOrgId) headers['X-Organization-Id'] = activeOrgId;
-  if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
-
-  const response = await fetch(`${envConfig.apiBaseUrl}/chat/stream`, {
+  const response = await authenticatedFetch(`${envConfig.apiBaseUrl}/chat/stream`, {
     method: 'POST',
-    headers,
-    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
     body: JSON.stringify(input),
     signal,
   });
 
   if (!response.ok || !response.body) {
+    if (response.status === 401) {
+      handlers.onError('Your session expired. Please refresh the page or sign in again.');
+      return;
+    }
     const errText = await response.text().catch(() => 'Stream failed');
     handlers.onError(`Request failed (${response.status}): ${errText.slice(0, 180)}`);
     return;

@@ -1,5 +1,4 @@
-import { useAuthStore } from '@/contexts/authStore';
-import { apiClient } from '@/services/apiClient';
+import { apiClient, authenticatedFetch } from '@/services/apiClient';
 import type {
   AgentApprovalItem,
   AgentExecutionEventItem,
@@ -103,21 +102,18 @@ export async function streamExecutionEvents(
     onError: (msg: string) => void;
   },
 ): Promise<void> {
-  const { accessToken, activeOrgId, csrfToken } = useAuthStore.getState();
-  const headers: Record<string, string> = { Accept: 'text/event-stream' };
-  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-  if (activeOrgId) headers['X-Organization-Id'] = activeOrgId;
-  if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
-
-  const response = await fetch(`${envConfig.apiBaseUrl}/agent-executions/${executionId}/stream`, {
+  const response = await authenticatedFetch(`${envConfig.apiBaseUrl}/agent-executions/${executionId}/stream`, {
     method: 'GET',
-    headers,
-    credentials: 'include',
+    headers: { Accept: 'text/event-stream' },
     signal,
   });
 
   if (!response.ok || !response.body) {
-    handlers.onError(`Event stream unavailable (${response.status})`);
+    handlers.onError(
+      response.status === 401
+        ? 'Your session expired. Please sign in again.'
+        : `Event stream unavailable (${response.status})`,
+    );
     return;
   }
 
