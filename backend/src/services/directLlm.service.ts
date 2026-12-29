@@ -54,7 +54,7 @@ export interface DirectStreamResult {
 }
 
 interface ProviderCandidate {
-  id: 'groq' | 'gemini' | 'openrouter' | 'openai';
+  id: 'groq' | 'nvidia' | 'gemini' | 'openrouter' | 'openai';
   apiKey: string;
   model: string;
   baseUrl?: string;
@@ -91,11 +91,14 @@ const GROQ_FALLBACK_MODELS = ['openai/gpt-oss-120b', 'llama-3.1-8b-instant'];
 
 export function getDirectLlmCandidates(preferred?: string, queryForRouting?: string): ProviderCandidate[] {
   const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY || '').trim();
+  const nvidiaKey = (process.env.NVIDIA_API_KEY || '').trim();
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const openrouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
   const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
   const groqBase = (process.env.GROK_BASE_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');
   const primaryGroqModel = (process.env.GROK_MODEL || 'openai/gpt-oss-120b').trim();
+  const nvidiaBase = (process.env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').replace(/\/$/, '');
+  const nvidiaModel = (process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b').trim();
 
   const route = queryForRouting ? classifyTaskRoute(queryForRouting) : null;
   const groqOrder =
@@ -114,6 +117,9 @@ export function getDirectLlmCandidates(preferred?: string, queryForRouting?: str
 
   const all: Record<string, ProviderCandidate[]> = {
     groq: groqCandidates,
+    nvidia: nvidiaKey
+      ? [{ id: 'nvidia', apiKey: nvidiaKey, model: nvidiaModel, baseUrl: nvidiaBase }]
+      : [],
     gemini: geminiKey
       ? [{ id: 'gemini', apiKey: geminiKey, model: 'gemini-3.5-flash-lite' }]
       : [],
@@ -135,23 +141,25 @@ export function getDirectLlmCandidates(preferred?: string, queryForRouting?: str
   const choice = (preferred || 'auto').toLowerCase();
   const autoOrder =
     route?.taskType === 'creative'
-      ? ['gemini', 'openai', 'groq', 'openrouter']
+      ? ['gemini', 'nvidia', 'openai', 'groq', 'openrouter']
       : route?.taskType === 'math_reasoning'
-        ? ['groq', 'gemini', 'openai', 'openrouter']
+        ? ['nvidia', 'groq', 'gemini', 'openai', 'openrouter']
         : route?.taskType === 'coding' || route?.taskType === 'diagram'
-          ? ['groq', 'openai', 'gemini', 'openrouter']
-          : ['groq', 'gemini', 'openrouter', 'openai'];
+          ? ['nvidia', 'groq', 'openai', 'gemini', 'openrouter']
+          : ['groq', 'nvidia', 'gemini', 'openrouter', 'openai'];
 
   const order =
     choice === 'groq' || choice === 'grok' || choice === 'xai'
-      ? ['groq', 'gemini', 'openrouter', 'openai']
-      : choice === 'gemini'
-        ? ['gemini', 'groq', 'openrouter', 'openai']
-        : choice === 'openrouter'
-          ? ['openrouter', 'groq', 'gemini', 'openai']
-          : choice === 'openai'
-            ? ['openai', 'groq', 'gemini', 'openrouter']
-            : autoOrder;
+      ? ['groq', 'nvidia', 'gemini', 'openrouter', 'openai']
+      : choice === 'nvidia'
+        ? ['nvidia', 'groq', 'gemini', 'openrouter', 'openai']
+        : choice === 'gemini'
+          ? ['gemini', 'nvidia', 'groq', 'openrouter', 'openai']
+          : choice === 'openrouter'
+            ? ['openrouter', 'nvidia', 'groq', 'gemini', 'openai']
+            : choice === 'openai'
+              ? ['openai', 'nvidia', 'groq', 'gemini', 'openrouter']
+              : autoOrder;
 
   const configured = order.flatMap((id) => all[id] ?? []);
 
@@ -164,6 +172,51 @@ export function getDirectLlmCandidates(preferred?: string, queryForRouting?: str
 
 export function hasDirectLlmConfigured(): boolean {
   return getDirectLlmCandidates('auto').length > 0;
+}
+
+export function listDirectLlmProviders(): Array<{
+  id: 'groq' | 'nvidia' | 'gemini' | 'openrouter' | 'openai';
+  label: string;
+  model: string;
+  available: boolean;
+}> {
+  const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY || '').trim();
+  const nvidiaKey = (process.env.NVIDIA_API_KEY || '').trim();
+  const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const openrouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
+  const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
+  return [
+    {
+      id: 'groq',
+      label: 'Groq • GPT-OSS 120B',
+      model: (process.env.GROK_MODEL || 'openai/gpt-oss-120b').trim(),
+      available: Boolean(groqKey),
+    },
+    {
+      id: 'nvidia',
+      label: 'NVIDIA • Nemotron 3.5 Super VL 120B',
+      model: (process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b').trim(),
+      available: Boolean(nvidiaKey),
+    },
+    {
+      id: 'openrouter',
+      label: 'OpenRouter • Unified / Free',
+      model: (process.env.OPENROUTER_MODEL || 'openrouter/free').trim(),
+      available: Boolean(openrouterKey),
+    },
+    {
+      id: 'gemini',
+      label: 'Gemini 3.5 Flash Lite',
+      model: 'gemini-3.5-flash-lite',
+      available: Boolean(geminiKey),
+    },
+    {
+      id: 'openai',
+      label: 'OpenAI • GPT-4o Mini',
+      model: 'gpt-4o-mini',
+      available: Boolean(openaiKey),
+    },
+  ];
 }
 
 function splitDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {

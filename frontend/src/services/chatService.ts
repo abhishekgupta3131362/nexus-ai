@@ -69,7 +69,7 @@ export async function fetchMessages(conversationId: string): Promise<ChatMessage
 }
 
 export interface ChatProviderOption {
-  id: 'gemini' | 'groq' | 'grok' | 'openrouter' | 'openai';
+  id: 'gemini' | 'groq' | 'grok' | 'nvidia' | 'openrouter' | 'openai';
   label: string;
   model: string;
   available: boolean;
@@ -111,7 +111,7 @@ export async function streamChatMessage(
     mode: 'hybrid' | 'semantic' | 'keyword';
     allowGeneralKnowledge: boolean;
     voiceMode?: boolean;
-    provider?: 'auto' | 'gemini' | 'groq' | 'grok' | 'openrouter' | 'openai';
+    provider?: 'auto' | 'gemini' | 'groq' | 'grok' | 'nvidia' | 'openrouter' | 'openai';
     imageDataUrl?: string;
   },
   signal: AbortSignal,

@@ -9,6 +9,7 @@ import {
   classifyTaskRoute,
   hasDirectLlmConfigured,
   hasDirectVisionConfigured,
+  listDirectLlmProviders,
   runMultiModelCouncil,
   streamDirectLlm,
 } from '../services/directLlm.service.js';
@@ -26,7 +27,7 @@ const streamChatSchema = z.object({
   topK: z.coerce.number().int().min(1).max(12).default(6),
   allowGeneralKnowledge: z.boolean().optional(),
   voiceMode: z.boolean().optional(),
-  provider: z.enum(['auto', 'gemini', 'groq', 'grok', 'xai', 'openrouter', 'openai']).optional(),
+  provider: z.enum(['auto', 'gemini', 'groq', 'grok', 'xai', 'nvidia', 'openrouter', 'openai']).optional(),
   model: z.string().trim().max(120).optional(),
   imageDataUrl: z
     .string()
@@ -77,18 +78,24 @@ export function createChatRouter(
         signal: AbortSignal.timeout(5000),
       });
       if (!upstream.ok) {
-        res.json({ data: [] });
+        res.json({ data: listDirectLlmProviders() });
         return;
       }
-      const payload = (await upstream.json()) as { data: unknown[] };
-      if (cache && Array.isArray(payload.data) && payload.data.length > 0) {
-        await cache.setJson(cacheKey, payload, 300);
+      const payload = (await upstream.json()) as { data: Array<{ id: string; available: boolean }> };
+      const localProviders = listDirectLlmProviders();
+      const merged = localProviders.map((lp) => {
+        const up = payload.data?.find((u) => u.id === lp.id);
+        return { ...lp, available: Boolean(lp.available || up?.available) };
+      });
+      const result = { data: merged };
+      if (cache) {
+        await cache.setJson(cacheKey, result, 120);
         res.setHeader('X-Cache', 'MISS');
         res.setHeader('X-Cache-Store', cache.storeMode);
       }
-      res.json(payload);
+      res.json(result);
     } catch {
-      res.json({ data: [] });
+      res.json({ data: listDirectLlmProviders() });
     }
   });
 

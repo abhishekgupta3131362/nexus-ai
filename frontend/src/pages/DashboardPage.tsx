@@ -87,7 +87,7 @@ export function DashboardPage() {
   const [imageMode, setImageMode] = useState(false);
   const [imageRatio, setImageRatio] = useState<ImageAspectRatio>('1:1');
   const [selectedImageProvider, setSelectedImageProvider] = useState<ImageProviderId>('auto');
-  const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'openrouter' | 'openai'>('auto');
+  const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'nvidia' | 'openrouter' | 'openai'>('auto');
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [turns, setTurns] = useState<HomeTurn[]>([]);
   const [streaming, setStreaming] = useState(false);
@@ -811,7 +811,7 @@ export function DashboardPage() {
                 <select
                   value={selectedProvider}
                   onChange={(e) =>
-                    setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openrouter' | 'openai')
+                    setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'nvidia' | 'openrouter' | 'openai')
                   }
                   aria-label="Select AI model provider"
                   className="rounded-lg border border-[#eceae6] bg-[#fafaf9] px-2.5 py-1.5 text-xs font-medium text-zinc-700 focus:border-amber-400 focus:outline-none"

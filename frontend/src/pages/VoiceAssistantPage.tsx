@@ -70,7 +70,7 @@ export function VoiceAssistantPage() {
   const [muted, setMuted] = useState(false);
   const [autoListen, setAutoListen] = useState(true);
   const [strictDocsOnly, setStrictDocsOnly] = useState(false);
-  const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'openrouter' | 'openai'>('auto');
+  const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'nvidia' | 'openrouter' | 'openai'>('auto');
 
   const mutedRef = useRef(muted);
   const autoListenRef = useRef(autoListen);
@@ -607,7 +607,7 @@ export function VoiceAssistantPage() {
         <select
           value={selectedProvider}
           onChange={(e) =>
-            setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openrouter' | 'openai')
+            setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'nvidia' | 'openrouter' | 'openai')
           }
           aria-label="Select AI model provider"
           className="rounded-xl border border-[#eceae6] bg-[#fafaf9] px-2.5 py-1.5 text-xs font-medium text-zinc-700"
