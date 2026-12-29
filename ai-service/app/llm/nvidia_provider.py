@@ -17,6 +17,7 @@ from app.llm.base import (
 
 DEFAULT_NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1"
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+DEFAULT_KIMI_MODEL = "moonshotai/kimi-k3.1-pro"
 
 
 class NvidiaProvider(LLMProvider):
@@ -27,14 +28,25 @@ class NvidiaProvider(LLMProvider):
         api_key: str,
         default_model: str = DEFAULT_NVIDIA_MODEL,
         base_url: str = DEFAULT_NVIDIA_BASE_URL,
+        provider_name: str = "nvidia",
+        thinking_kwarg: Optional[str] = None,
     ) -> None:
+        self.provider_name = provider_name or "nvidia"
         if not api_key:
-            raise LLMProviderError(self.provider_name, "NVIDIA_API_KEY is missing", retryable=False)
+            key_hint = "KIMI_API_KEY / NVIDIA_API_KEY" if self.provider_name == "kimi" else "NVIDIA_API_KEY"
+            raise LLMProviderError(self.provider_name, f"{key_hint} is missing", retryable=False)
         self._client = AsyncOpenAI(
             api_key=api_key,
             base_url=(base_url or DEFAULT_NVIDIA_BASE_URL).rstrip("/"),
         )
         self._default_model = default_model or DEFAULT_NVIDIA_MODEL
+        self._thinking_kwarg = thinking_kwarg
+
+    def _thinking_extra_body(self, model_name: str) -> dict:
+        kw = self._thinking_kwarg
+        if not kw:
+            kw = "thinking" if "kimi" in (model_name or "").lower() else "enable_thinking"
+        return {"chat_template_kwargs": {kw: False}}
 
     async def generate(
         self,
@@ -52,6 +64,7 @@ class NvidiaProvider(LLMProvider):
                 temperature=temperature,
                 max_tokens=max_tokens,
                 timeout=timeout_seconds,
+                extra_body=self._thinking_extra_body(chosen),
             )
             usage = resp.usage
             return LLMResult(
@@ -84,7 +97,7 @@ class NvidiaProvider(LLMProvider):
                 max_tokens=max_tokens,
                 stream=True,
                 timeout=timeout_seconds,
-                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+                extra_body=self._thinking_extra_body(chosen),
             )
             final_usage = TokenUsage()
             resolved_model = chosen

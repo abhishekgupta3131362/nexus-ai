@@ -8,7 +8,7 @@ from app.config.settings import Settings, get_settings
 from app.llm.base import LLMProvider, LLMProviderError
 from app.llm.gemini_provider import DEFAULT_GEMINI_MODEL, GoogleGeminiProvider
 from app.llm.grok_provider import DEFAULT_GROK_MODEL, GrokProvider
-from app.llm.nvidia_provider import DEFAULT_NVIDIA_MODEL, NvidiaProvider
+from app.llm.nvidia_provider import DEFAULT_KIMI_MODEL, DEFAULT_NVIDIA_MODEL, NvidiaProvider
 from app.llm.openai_provider import DEFAULT_OPENAI_MODEL, OpenAIProvider
 from app.llm.openrouter_provider import DEFAULT_OPENROUTER_MODEL, OpenRouterProvider
 
@@ -32,6 +32,10 @@ def _is_xai_endpoint(base_url: str) -> bool:
     return "api.x.ai" in (base_url or "").lower()
 
 
+def _resolve_kimi_key(settings: Settings) -> str:
+    return (settings.kimi_api_key or settings.nvidia_api_key or "").strip()
+
+
 def _safe_model_for_provider(provider_name: str, candidate_model: str, settings: Settings) -> str:
     """Prevents sending a Groq/OpenAI model ID to Gemini (or vice-versa)."""
     cand = (candidate_model or "").strip()
@@ -51,6 +55,10 @@ def _safe_model_for_provider(provider_name: str, candidate_model: str, settings:
         if cand.lower().startswith("nvidia/"):
             return cand
         return (settings.nvidia_model or DEFAULT_NVIDIA_MODEL).strip()
+    if provider_name == "kimi":
+        if cand.lower().startswith("moonshotai/"):
+            return cand
+        return (settings.kimi_model or DEFAULT_KIMI_MODEL).strip()
     # grok / groq OpenAI-compatible endpoint
     base_url = _resolve_grok_base_url(settings)
     if _is_xai_endpoint(base_url):
@@ -84,6 +92,23 @@ def _build_provider(provider_id: str, settings: Settings) -> Optional[LLMProvide
         cache_key = f"nvidia:{base_url}:{model}:{key[-6:]}"
         if cache_key not in _PROVIDER_CACHE:
             _PROVIDER_CACHE[cache_key] = NvidiaProvider(api_key=key, default_model=model, base_url=base_url)
+        return _PROVIDER_CACHE[cache_key]
+
+    if pid == "kimi":
+        key = _resolve_kimi_key(settings)
+        if not key:
+            return None
+        model = _safe_model_for_provider("kimi", settings.llm_model, settings)
+        base_url = (settings.kimi_base_url or settings.nvidia_base_url or "https://integrate.api.nvidia.com/v1").strip()
+        cache_key = f"kimi:{base_url}:{model}:{key[-6:]}"
+        if cache_key not in _PROVIDER_CACHE:
+            _PROVIDER_CACHE[cache_key] = NvidiaProvider(
+                api_key=key,
+                default_model=model,
+                base_url=base_url,
+                provider_name="kimi",
+                thinking_kwarg="thinking",
+            )
         return _PROVIDER_CACHE[cache_key]
 
     if pid == "gemini":
@@ -144,6 +169,12 @@ def list_available_providers() -> List[Dict[str, Any]]:
             "available": bool((settings.nvidia_api_key or "").strip()),
         },
         {
+            "id": "kimi",
+            "label": "Moonshot • Kimi K3.1 Pro",
+            "model": _safe_model_for_provider("kimi", settings.llm_model, settings),
+            "available": bool(_resolve_kimi_key(settings)),
+        },
+        {
             "id": "openrouter",
             "label": "OpenRouter • Unified / Free",
             "model": _safe_model_for_provider("openrouter", settings.llm_model, settings),
@@ -170,18 +201,20 @@ def get_llm_providers_chain(preferred: Optional[str] = None) -> List[LLMProvider
     choice = (preferred or settings.llm_provider or "auto").lower()
 
     if choice in ("grok", "groq", "xai"):
-        order = ["grok", "nvidia", "gemini", "openrouter", "openai"]
+        order = ["grok", "nvidia", "kimi", "gemini", "openrouter", "openai"]
     elif choice == "nvidia":
-        order = ["nvidia", "grok", "gemini", "openrouter", "openai"]
+        order = ["nvidia", "kimi", "grok", "gemini", "openrouter", "openai"]
+    elif choice == "kimi":
+        order = ["kimi", "nvidia", "grok", "gemini", "openrouter", "openai"]
     elif choice == "openrouter":
-        order = ["openrouter", "nvidia", "grok", "gemini", "openai"]
+        order = ["openrouter", "nvidia", "kimi", "grok", "gemini", "openai"]
     elif choice == "gemini":
-        order = ["gemini", "nvidia", "grok", "openrouter", "openai"]
+        order = ["gemini", "nvidia", "kimi", "grok", "openrouter", "openai"]
     elif choice == "openai":
-        order = ["openai", "nvidia", "grok", "gemini", "openrouter"]
+        order = ["openai", "nvidia", "kimi", "grok", "gemini", "openrouter"]
     else:
-        # Auto mode prefers Groq/Grok (~300ms TTFT), then NVIDIA Nemotron 3.5 Super VL, then Gemini, OpenRouter, OpenAI
-        order = ["grok", "nvidia", "gemini", "openrouter", "openai"]
+        # Auto mode prefers Groq/Grok (~300ms TTFT), then NVIDIA Nemotron 3.5 Super VL, Kimi K3.1 Pro, Gemini, OpenRouter, OpenAI
+        order = ["grok", "nvidia", "kimi", "gemini", "openrouter", "openai"]
 
     chain: List[LLMProvider] = []
     for pid in order:
@@ -210,6 +243,11 @@ def get_llm_provider(preferred: Optional[str] = None) -> LLMProvider:
         built = _build_provider("nvidia", settings)
         if built is None:
             raise LLMProviderError("nvidia", "NVIDIA_API_KEY is missing", retryable=False)
+        return built
+    if choice == "kimi":
+        built = _build_provider("kimi", settings)
+        if built is None:
+            raise LLMProviderError("kimi", "KIMI_API_KEY / NVIDIA_API_KEY is missing", retryable=False)
         return built
     if choice == "openrouter":
         built = _build_provider("openrouter", settings)

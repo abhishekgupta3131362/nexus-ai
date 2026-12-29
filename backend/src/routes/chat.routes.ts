@@ -28,7 +28,7 @@ const streamChatSchema = z.object({
   topK: z.coerce.number().int().min(1).max(12).default(6),
   allowGeneralKnowledge: z.boolean().optional(),
   voiceMode: z.boolean().optional(),
-  provider: z.enum(['auto', 'gemini', 'groq', 'grok', 'xai', 'nvidia', 'openrouter', 'openai']).optional(),
+  provider: z.enum(['auto', 'gemini', 'groq', 'grok', 'xai', 'nvidia', 'kimi', 'openrouter', 'openai']).optional(),
   model: z.string().trim().max(120).optional(),
   imageDataUrl: z
     .string()

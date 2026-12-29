@@ -55,7 +55,7 @@ export interface DirectStreamResult {
 }
 
 interface ProviderCandidate {
-  id: 'groq' | 'nvidia' | 'gemini' | 'openrouter' | 'openai';
+  id: 'groq' | 'nvidia' | 'kimi' | 'gemini' | 'openrouter' | 'openai';
   apiKey: string;
   model: string;
   baseUrl?: string;
@@ -93,6 +93,7 @@ const GROQ_FALLBACK_MODELS = ['openai/gpt-oss-120b', 'llama-3.1-8b-instant'];
 export function getDirectLlmCandidates(preferred?: string, queryForRouting?: string): ProviderCandidate[] {
   const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY || '').trim();
   const nvidiaKey = (process.env.NVIDIA_API_KEY || '').trim();
+  const kimiKey = (process.env.KIMI_API_KEY || nvidiaKey || '').trim();
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const openrouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
   const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
@@ -100,6 +101,8 @@ export function getDirectLlmCandidates(preferred?: string, queryForRouting?: str
   const primaryGroqModel = (process.env.GROK_MODEL || 'openai/gpt-oss-120b').trim();
   const nvidiaBase = (process.env.NVIDIA_BASE_URL || 'https://integrate.api.nvidia.com/v1').replace(/\/$/, '');
   const nvidiaModel = (process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b').trim();
+  const kimiBase = (process.env.KIMI_BASE_URL || nvidiaBase).replace(/\/$/, '');
+  const kimiModel = (process.env.KIMI_MODEL || 'moonshotai/kimi-k3.1-pro').trim();
 
   const route = queryForRouting ? classifyTaskRoute(queryForRouting) : null;
   const groqOrder =
@@ -120,6 +123,9 @@ export function getDirectLlmCandidates(preferred?: string, queryForRouting?: str
     groq: groqCandidates,
     nvidia: nvidiaKey
       ? [{ id: 'nvidia', apiKey: nvidiaKey, model: nvidiaModel, baseUrl: nvidiaBase }]
+      : [],
+    kimi: kimiKey
+      ? [{ id: 'kimi', apiKey: kimiKey, model: kimiModel, baseUrl: kimiBase }]
       : [],
     gemini: geminiKey
       ? [{ id: 'gemini', apiKey: geminiKey, model: 'gemini-3.5-flash-lite' }]
@@ -142,25 +148,27 @@ export function getDirectLlmCandidates(preferred?: string, queryForRouting?: str
   const choice = (preferred || 'auto').toLowerCase();
   const autoOrder =
     route?.taskType === 'creative'
-      ? ['gemini', 'nvidia', 'openai', 'groq', 'openrouter']
+      ? ['gemini', 'kimi', 'nvidia', 'openai', 'groq', 'openrouter']
       : route?.taskType === 'math_reasoning'
-        ? ['nvidia', 'groq', 'gemini', 'openai', 'openrouter']
+        ? ['kimi', 'nvidia', 'groq', 'gemini', 'openai', 'openrouter']
         : route?.taskType === 'coding' || route?.taskType === 'diagram'
-          ? ['nvidia', 'groq', 'openai', 'gemini', 'openrouter']
-          : ['groq', 'nvidia', 'gemini', 'openrouter', 'openai'];
+          ? ['nvidia', 'kimi', 'groq', 'openai', 'gemini', 'openrouter']
+          : ['groq', 'nvidia', 'kimi', 'gemini', 'openrouter', 'openai'];
 
   const order =
     choice === 'groq' || choice === 'grok' || choice === 'xai'
-      ? ['groq', 'nvidia', 'gemini', 'openrouter', 'openai']
+      ? ['groq', 'nvidia', 'kimi', 'gemini', 'openrouter', 'openai']
       : choice === 'nvidia'
-        ? ['nvidia', 'groq', 'gemini', 'openrouter', 'openai']
-        : choice === 'gemini'
-          ? ['gemini', 'nvidia', 'groq', 'openrouter', 'openai']
-          : choice === 'openrouter'
-            ? ['openrouter', 'nvidia', 'groq', 'gemini', 'openai']
-            : choice === 'openai'
-              ? ['openai', 'nvidia', 'groq', 'gemini', 'openrouter']
-              : autoOrder;
+        ? ['nvidia', 'kimi', 'groq', 'gemini', 'openrouter', 'openai']
+        : choice === 'kimi'
+          ? ['kimi', 'nvidia', 'groq', 'gemini', 'openrouter', 'openai']
+          : choice === 'gemini'
+            ? ['gemini', 'nvidia', 'kimi', 'groq', 'openrouter', 'openai']
+            : choice === 'openrouter'
+              ? ['openrouter', 'nvidia', 'kimi', 'groq', 'gemini', 'openai']
+              : choice === 'openai'
+                ? ['openai', 'nvidia', 'kimi', 'groq', 'gemini', 'openrouter']
+                : autoOrder;
 
   const configured = order.flatMap((id) => all[id] ?? []);
 
@@ -183,13 +191,14 @@ export function hasDirectProviderConfigured(provider: string | undefined): boole
 }
 
 export function listDirectLlmProviders(): Array<{
-  id: 'groq' | 'nvidia' | 'gemini' | 'openrouter' | 'openai';
+  id: 'groq' | 'nvidia' | 'kimi' | 'gemini' | 'openrouter' | 'openai';
   label: string;
   model: string;
   available: boolean;
 }> {
   const groqKey = (process.env.GROQ_API_KEY || process.env.GROK_API_KEY || '').trim();
   const nvidiaKey = (process.env.NVIDIA_API_KEY || '').trim();
+  const kimiKey = (process.env.KIMI_API_KEY || nvidiaKey || '').trim();
   const geminiKey = (process.env.GEMINI_API_KEY || '').trim();
   const openrouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
   const openaiKey = (process.env.OPENAI_API_KEY || '').trim();
@@ -205,6 +214,12 @@ export function listDirectLlmProviders(): Array<{
       label: 'NVIDIA • Nemotron 3.5 Super VL 120B',
       model: (process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b').trim(),
       available: Boolean(nvidiaKey),
+    },
+    {
+      id: 'kimi',
+      label: 'Moonshot • Kimi K3.1 Pro',
+      model: (process.env.KIMI_MODEL || 'moonshotai/kimi-k3.1-pro').trim(),
+      available: Boolean(kimiKey),
     },
     {
       id: 'openrouter',
@@ -244,7 +259,7 @@ async function streamOpenAiCompatible(
 ): Promise<{ content: string; model: string; inputTokens: number; outputTokens: number; totalTokens: number; firstTokenMs: number }> {
   const started = performance.now();
   const userContent =
-    imageDataUrl && cand.id !== 'groq'
+    imageDataUrl && cand.id !== 'groq' && cand.id !== 'kimi'
       ? [
           { type: 'text', text: latestQuery },
           { type: 'image_url', image_url: { url: imageDataUrl } },
@@ -261,6 +276,8 @@ async function streamOpenAiCompatible(
 
   const isGptOss = cand.model.toLowerCase().includes('gpt-oss');
   const isNvidia = cand.id === 'nvidia';
+  const isKimi = cand.id === 'kimi';
+  const isNimHosted = isNvidia || isKimi;
   const headers: Record<string, string> = {
     Authorization: `Bearer ${cand.apiKey}`,
     'Content-Type': 'application/json',
@@ -273,11 +290,11 @@ async function streamOpenAiCompatible(
   const body: Record<string, unknown> = {
     model: cand.model,
     messages,
-    temperature: voiceMode ? 0.15 : isNvidia ? 0.6 : 0.3,
+    temperature: voiceMode ? 0.15 : isNimHosted ? 0.6 : 0.3,
     max_tokens: voiceMode ? 512 : 2048,
     stream: true,
   };
-  if (!isNvidia) {
+  if (!isNimHosted) {
     body.stream_options = { include_usage: true };
   }
   if (isGptOss) {
@@ -288,12 +305,17 @@ async function streamOpenAiCompatible(
     body.chat_template_kwargs = { enable_thinking: false };
     body.top_p = 0.95;
   }
+  if (isKimi) {
+    // Kimi K3.1 Pro uses chat_template_kwargs.thinking=false on NVIDIA NIM
+    body.chat_template_kwargs = { thinking: false };
+    body.top_p = 0.95;
+  }
 
   const resp = await fetch(`${cand.baseUrl}/chat/completions`, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(isNvidia ? 45_000 : 20_000)]),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(isNimHosted ? 45_000 : 20_000)]),
   });
 
   if (!resp.ok || !resp.body) {
@@ -439,7 +461,7 @@ async function streamGeminiDirect(
 }
 
 export function hasDirectVisionConfigured(): boolean {
-  return getDirectLlmCandidates('auto').some((c) => c.id !== 'groq');
+  return getDirectLlmCandidates('auto').some((c) => c.id !== 'groq' && c.id !== 'kimi');
 }
 
 export async function streamDirectLlm(opts: {
@@ -452,9 +474,9 @@ export async function streamDirectLlm(opts: {
   signal: AbortSignal;
 }): Promise<DirectStreamResult> {
   const rawCandidates = getDirectLlmCandidates(opts.preferredProvider, opts.query);
-  // Skip text-only Groq models when analyzing an attached screenshot
+  // Skip text-only Groq/Kimi models when analyzing an attached screenshot
   const candidates = opts.imageDataUrl
-    ? rawCandidates.filter((c) => c.id !== 'groq')
+    ? rawCandidates.filter((c) => c.id !== 'groq' && c.id !== 'kimi')
     : rawCandidates;
   if (candidates.length === 0) {
     throw new Error(
