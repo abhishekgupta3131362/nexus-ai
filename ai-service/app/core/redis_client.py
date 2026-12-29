@@ -22,8 +22,8 @@ def get_redis_client() -> redis.Redis:
         _redis_client = redis.Redis.from_url(
             settings.ai_redis_url,
             decode_responses=True,
-            socket_connect_timeout=3,
-            socket_timeout=3,
+            socket_connect_timeout=1.5,
+            socket_timeout=1.5,
             health_check_interval=30,
         )
     return _redis_client

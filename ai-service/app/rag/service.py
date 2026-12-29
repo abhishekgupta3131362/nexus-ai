@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ from google.genai import types
 from sqlalchemy import text
 
 from app.config.settings import get_settings
+from app.core.cache import cache_bump_version, cache_delete, cache_get_json, cache_get_version, cache_set_json
 from app.core.database import get_engine
 from app.document_processing.pipeline import process_document_bytes
 from app.document_processing.storage_adapter import read_storage_object, write_extracted_artifact
@@ -42,14 +44,21 @@ _ORG_CHUNKS_TTL_SECONDS = 60.0
 
 def invalidate_org_chunks_cache(organization_id: str) -> None:
     _org_has_chunks_cache.pop(organization_id, None)
+    cache_delete(f"org_chunks:{organization_id}")
+    cache_bump_version(f"rag:{organization_id}")
 
 
 def org_has_indexed_chunks(organization_id: str) -> bool:
-    """Fast 60s-cached existence check so empty orgs skip Gemini embeddings & pgvector completely."""
+    """Redis-backed (120s TTL) + local existence check so empty orgs skip Gemini embeddings & pgvector."""
     cached = _org_has_chunks_cache.get(organization_id)
     now_mono = time.monotonic()
     if cached is not None and cached[1] > now_mono:
         return cached[0]
+
+    remote = cache_get_json(f"org_chunks:{organization_id}")
+    if isinstance(remote, bool):
+        _org_has_chunks_cache[organization_id] = (remote, now_mono + 30.0)
+        return remote
 
     engine = get_engine()
     with engine.connect() as conn:
@@ -71,6 +80,7 @@ def org_has_indexed_chunks(organization_id: str) -> bool:
     if len(_org_has_chunks_cache) > 512:
         _org_has_chunks_cache.clear()
     _org_has_chunks_cache[organization_id] = (exists, now_mono + _ORG_CHUNKS_TTL_SECONDS)
+    cache_set_json(f"org_chunks:{organization_id}", exists, 120)
     return exists
 
 
@@ -87,12 +97,17 @@ def _get_genai_client() -> genai.Client:
 def embed_texts(texts: List[str], task_type: str = "RETRIEVAL_DOCUMENT") -> List[List[float]]:
     if not texts:
         return []
-    # Fast path: cache single query embeddings in memory
+    # Fast path: check in-memory + Redis (24h TTL) cache for single query embeddings
     if len(texts) == 1 and task_type == "RETRIEVAL_QUERY":
         cache_key = texts[0].strip().lower()
         cached = _query_embed_cache.get(cache_key)
         if cached is not None:
             return [cached]
+        digest = hashlib.sha256(f"{EMBEDDING_MODEL}:{cache_key}".encode("utf-8")).hexdigest()[:32]
+        redis_vec = cache_get_json(f"emb:{digest}")
+        if isinstance(redis_vec, list) and len(redis_vec) == EMBEDDING_DIM:
+            _query_embed_cache[cache_key] = redis_vec
+            return [redis_vec]
 
     client = _get_genai_client()
     vectors: List[List[float]] = []
@@ -111,9 +126,12 @@ def embed_texts(texts: List[str], task_type: str = "RETRIEVAL_DOCUMENT") -> List
             vectors.append(_normalize(list(emb.values)))
 
     if len(texts) == 1 and task_type == "RETRIEVAL_QUERY" and vectors:
+        cache_key = texts[0].strip().lower()
         if len(_query_embed_cache) > 256:
             _query_embed_cache.clear()
-        _query_embed_cache[texts[0].strip().lower()] = vectors[0]
+        _query_embed_cache[cache_key] = vectors[0]
+        digest = hashlib.sha256(f"{EMBEDDING_MODEL}:{cache_key}".encode("utf-8")).hexdigest()[:32]
+        cache_set_json(f"emb:{digest}", vectors[0], 86400)
     return vectors
 
 
@@ -553,7 +571,14 @@ def retrieve_hybrid_chunks(
     mode: Literal["hybrid", "semantic", "keyword"] = "hybrid",
     top_k: int = 4,
 ) -> tuple[List[Dict[str, Any]], int]:
-    """Single-round-trip hybrid retrieval (Neon pgvector HNSW + FTS GIN + RRF)."""
+    """Single-round-trip hybrid retrieval (Neon pgvector HNSW + FTS GIN + RRF) with Redis cache (90s TTL)."""
+    rag_ver = cache_get_version(f"rag:{organization_id}")
+    q_digest = hashlib.sha256(query.strip().lower().encode("utf-8")).hexdigest()[:24]
+    rag_cache_key = f"rag:{organization_id}:v{rag_ver}:{mode}:{top_k}:{q_digest}"
+    cached_chunks = cache_get_json(rag_cache_key)
+    if isinstance(cached_chunks, list):
+        return cached_chunks, len(cached_chunks)
+
     engine = get_engine()
     dense_rows: List[Dict[str, Any]] = []
     lexical_rows: List[Dict[str, Any]] = []
@@ -603,6 +628,7 @@ def retrieve_hybrid_chunks(
                 else:
                     lexical_rows.append(d)
             fused = _rrf_fuse(dense_rows, lexical_rows)[:top_k]
+            cache_set_json(rag_cache_key, _json_safe_chunks(fused), 90)
             return fused, len(fused)
 
         if mode == "semantic":
@@ -625,6 +651,7 @@ def retrieve_hybrid_chunks(
                 {"org_id": organization_id, "qvec": _vector_literal(q_vec), "lim": top_k},
             ).mappings().all()
             res = [dict(r) for r in rows]
+            cache_set_json(rag_cache_key, _json_safe_chunks(res), 90)
             return res, len(res)
 
         rows = conn.execute(
@@ -645,4 +672,19 @@ def retrieve_hybrid_chunks(
             {"org_id": organization_id, "q": query, "lim": top_k},
         ).mappings().all()
         res = [dict(r) for r in rows]
+        cache_set_json(rag_cache_key, _json_safe_chunks(res), 90)
         return res, len(res)
+
+
+def _json_safe_chunks(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    safe: List[Dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        if "id" in item:
+            item["id"] = str(item["id"])
+        if "document_id" in item:
+            item["document_id"] = str(item["document_id"])
+        if "score" in item and item["score"] is not None:
+            item["score"] = float(item["score"])
+        safe.append(item)
+    return safe

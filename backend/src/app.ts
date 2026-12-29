@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import swaggerUi from 'swagger-ui-express';
 import type { PrismaClient } from '@prisma/client';
+import type { RedisClientType } from 'redis';
 import { getEnv } from './config/env.js';
 import type { Logger } from './config/logger.js';
 import { openApiSpec } from './config/openapi.js';
@@ -30,6 +31,7 @@ import { createUsersRouter } from './routes/users.routes.js';
 import { createWorkflowsRouter } from './routes/workflows.routes.js';
 import { AuditService } from './services/audit.service.js';
 import { AuthService } from './services/auth.service.js';
+import { CacheService, type CacheClientLike } from './services/cache.service.js';
 import { DocumentService } from './services/document.service.js';
 import { AiServiceCeleryQueueClient, type DocumentQueueClient } from './services/documentQueue.service.js';
 import { ConsoleEmailProvider, EmailService, type EmailProvider } from './services/email.service.js';
@@ -44,6 +46,7 @@ export interface CreateAppOptions {
   logger: Logger;
   healthDeps: HealthDependencies;
   prisma?: PrismaClient;
+  redisClient?: RedisClientType | CacheClientLike | null;
   emailProvider?: EmailProvider;
   storageService?: StorageService;
   documentQueueClient?: DocumentQueueClient;
@@ -53,6 +56,7 @@ export function createApp({
   logger,
   healthDeps,
   prisma,
+  redisClient,
   emailProvider,
   storageService,
   documentQueueClient,
@@ -102,6 +106,7 @@ export function createApp({
   // Phase 3 Auth, Users & Multi-Tenant Organizations
   if (prisma) {
     const auditService = new AuditService(prisma, logger);
+    const cacheService = new CacheService(redisClient, logger);
     const tokenService = new TokenService();
     const sessionService = new SessionService(prisma, tokenService);
     const userService = new UserService(prisma);
@@ -188,19 +193,41 @@ export function createApp({
     );
     app.use(
       '/api/v1/conversations',
-      createConversationsRouter(prisma, auditService, authenticate, requireOrganizationMembership, requirePermission),
+      createConversationsRouter(
+        prisma,
+        auditService,
+        authenticate,
+        requireOrganizationMembership,
+        requirePermission,
+        cacheService,
+      ),
     );
     app.use(
       '/api/v1/messages',
-      createMessagesRouter(prisma, authenticate, requireOrganizationMembership, requirePermission),
+      createMessagesRouter(prisma, authenticate, requireOrganizationMembership, requirePermission, cacheService),
     );
     app.use(
       '/api/v1/chat',
-      createChatRouter(prisma, logger, authenticate, requireOrganizationMembership, requirePermission),
+      createChatRouter(
+        prisma,
+        logger,
+        authenticate,
+        requireOrganizationMembership,
+        requirePermission,
+        cacheService,
+      ),
     );
     app.use(
       '/api/v1/images',
-      createImagesRouter(prisma, auditService, logger, authenticate, requireOrganizationMembership, requirePermission),
+      createImagesRouter(
+        prisma,
+        auditService,
+        logger,
+        authenticate,
+        requireOrganizationMembership,
+        requirePermission,
+        cacheService,
+      ),
     );
     app.use(
       '/api/v1/workflows',
@@ -220,6 +247,7 @@ export function createApp({
         authenticate,
         requireOrganizationMembership,
         requirePermission,
+        cacheService,
       ),
     );
   }

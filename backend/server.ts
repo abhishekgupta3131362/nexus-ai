@@ -15,6 +15,7 @@ async function bootstrap(): Promise<void> {
     logger,
     healthDeps: { db, redis },
     prisma: db.client,
+    redisClient: redis.client,
   });
 
   const server = http.createServer(app);

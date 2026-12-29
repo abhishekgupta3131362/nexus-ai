@@ -6,6 +6,7 @@ import { getEnv } from '../config/env.js';
 import type { Logger } from '../config/logger.js';
 import { AppError } from '../middleware/errors.js';
 import type { AuditService } from '../services/audit.service.js';
+import type { CacheService } from '../services/cache.service.js';
 
 const generateImageSchema = z.object({
   prompt: z.string().trim().min(1, 'Prompt is required').max(1500, 'Prompt is too long'),
@@ -74,11 +75,23 @@ export function createImagesRouter(
   authenticate: RequestHandler,
   requireOrganizationMembership: RequestHandler,
   requirePermission: (permission: string) => RequestHandler,
+  cache?: CacheService,
 ): Router {
   const router = Router();
   router.use(authenticate, requireOrganizationMembership);
 
   router.get('/providers', requirePermission('document:read'), async (_req, res) => {
+    const cacheKey = 'images:providers';
+    if (cache) {
+      const hit = await cache.getJson<{ data: unknown[] }>(cacheKey);
+      if (hit.hit) {
+        res.setHeader('X-Cache', 'HIT');
+        res.setHeader('X-Cache-Store', hit.store);
+        res.json(hit.value);
+        return;
+      }
+    }
+
     const env = getEnv();
     try {
       const upstream = await fetch(`${env.AI_SERVICE_URL.replace(/\/$/, '')}/internal/v1/images/providers`, {
@@ -92,13 +105,19 @@ export function createImagesRouter(
         res.json({ data: [] });
         return;
       }
-      res.json(await upstream.json());
+      const payload = (await upstream.json()) as { data: unknown[] };
+      if (cache && Array.isArray(payload.data) && payload.data.length > 0) {
+        await cache.setJson(cacheKey, payload, 300);
+        res.setHeader('X-Cache', 'MISS');
+        res.setHeader('X-Cache-Store', cache.storeMode);
+      }
+      res.json(payload);
     } catch {
       res.json({ data: [] });
     }
   });
 
-  // List saved gallery images for the caller's active organization
+  // List saved gallery images for the caller's active organization (Redis cached 60s, O(1) versioned)
   router.get('/', requirePermission('document:read'), async (req, res, next) => {
     try {
       const parsed = listGalleryQuerySchema.safeParse(req.query);
@@ -107,6 +126,20 @@ export function createImagesRouter(
       }
       const orgId = req.auth!.organizationId!;
       const { page, limit, search, provider, favoritesOnly } = parsed.data;
+
+      let cacheKey: string | null = null;
+      if (cache) {
+        const ver = await cache.getVersion(`gallery:${orgId}`);
+        cacheKey = `gallery:${orgId}:v${ver}:p${page}:l${limit}:pr${provider ?? 'all'}:f${favoritesOnly ? 1 : 0}:q${(search ?? '').toLowerCase()}`;
+        const hit = await cache.getJson<{ data: unknown[]; pagination: unknown }>(cacheKey);
+        if (hit.hit) {
+          res.setHeader('X-Cache', 'HIT');
+          res.setHeader('X-Cache-Store', hit.store);
+          res.json(hit.value);
+          return;
+        }
+      }
+
       const where: Record<string, unknown> = { organizationId: orgId };
       if (provider) where.provider = provider;
       if (favoritesOnly) where.isFavorite = true;
@@ -124,7 +157,7 @@ export function createImagesRouter(
         prisma.generatedImage.count({ where }),
       ]);
 
-      res.json({
+      const payload = {
         data: items,
         pagination: {
           page,
@@ -132,7 +165,13 @@ export function createImagesRouter(
           total,
           totalPages: Math.max(1, Math.ceil(total / limit)),
         },
-      });
+      };
+      if (cache && cacheKey) {
+        await cache.setJson(cacheKey, payload, 60);
+        res.setHeader('X-Cache', 'MISS');
+        res.setHeader('X-Cache-Store', cache.storeMode);
+      }
+      res.json(payload);
     } catch (err) {
       next(err);
     }
@@ -217,6 +256,7 @@ export function createImagesRouter(
           userAgent: req.get('user-agent') ?? null,
         },
       });
+      if (cache) await cache.bumpVersion(`gallery:${orgId}`);
 
       res.status(201).json({
         id: saved.id,
@@ -275,6 +315,7 @@ export function createImagesRouter(
           userAgent: req.get('user-agent') ?? null,
         },
       });
+      if (cache) await cache.bumpVersion(`gallery:${orgId}`);
       res.status(201).json(saved);
     } catch (err) {
       next(err);
@@ -303,6 +344,7 @@ export function createImagesRouter(
         where: { id: existing.id },
         data: { isFavorite: parsed.data.isFavorite },
       });
+      if (cache) await cache.bumpVersion(`gallery:${orgId}`);
       res.json(updated);
     } catch (err) {
       next(err);
@@ -333,6 +375,7 @@ export function createImagesRouter(
           userAgent: req.get('user-agent') ?? null,
         },
       });
+      if (cache) await cache.bumpVersion(`gallery:${orgId}`);
       res.json({ deleted: true });
     } catch (err) {
       next(err);

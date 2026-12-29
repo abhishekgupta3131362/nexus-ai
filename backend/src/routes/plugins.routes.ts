@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { getEnv } from '../config/env.js';
 import { AppError } from '../middleware/errors.js';
 import type { AuditService } from '../services/audit.service.js';
+import type { CacheService } from '../services/cache.service.js';
 
 const PLUGIN_CATEGORIES = ['built-in', 'search', 'productivity', 'developer', 'analytics', 'communication', 'custom'] as const;
 const PLUGIN_TYPES = ['BUILTIN', 'OPENAPI_HTTP', 'MCP_SERVER', 'WEBHOOK'] as const;
@@ -235,6 +236,7 @@ export function createPluginsRouter(
   authenticate: RequestHandler,
   requireOrganizationMembership: RequestHandler,
   requirePermission: (permission: string) => RequestHandler,
+  cache?: CacheService,
 ): Router {
   const router = Router();
   router.use(authenticate, requireOrganizationMembership);
@@ -246,6 +248,17 @@ export function createPluginsRouter(
   router.get('/', requirePermission('agent:execute'), async (req, res, next) => {
     try {
       const orgId = req.auth!.organizationId!;
+      const cacheKey = `plugins:${orgId}`;
+      if (cache) {
+        const hit = await cache.getJson<{ data: unknown[] }>(cacheKey);
+        if (hit.hit) {
+          res.setHeader('X-Cache', 'HIT');
+          res.setHeader('X-Cache-Store', hit.store);
+          res.json(hit.value);
+          return;
+        }
+      }
+
       let plugins = await prisma.plugin.findMany({
         where: { organizationId: orgId },
         orderBy: [{ isVerified: 'desc' }, { createdAt: 'asc' }],
@@ -277,7 +290,13 @@ export function createPluginsRouter(
         });
       }
 
-      res.json({ data: plugins.map(serializePlugin) });
+      const payload = { data: plugins.map(serializePlugin) };
+      if (cache) {
+        await cache.setJson(cacheKey, payload, 120);
+        res.setHeader('X-Cache', 'MISS');
+        res.setHeader('X-Cache-Store', cache.storeMode);
+      }
+      res.json(payload);
     } catch (err) {
       next(err);
     }
@@ -342,6 +361,7 @@ export function createPluginsRouter(
         action: 'plugin.installed',
         resource: `plugin:${created.id}`,
       });
+      if (cache) await cache.del(`plugins:${orgId}`);
 
       res.status(201).json(serializePlugin(created));
     } catch (err) {
@@ -396,6 +416,7 @@ export function createPluginsRouter(
         action: 'plugin.updated',
         resource: `plugin:${existing.id}`,
       });
+      if (cache) await cache.del(`plugins:${orgId}`);
 
       res.json(serializePlugin(updated));
     } catch (err) {
@@ -419,6 +440,7 @@ export function createPluginsRouter(
         action: 'plugin.removed',
         resource: `plugin:${pluginId}`,
       });
+      if (cache) await cache.del(`plugins:${orgId}`);
       res.json({ deleted: true });
     } catch (err) {
       next(err);

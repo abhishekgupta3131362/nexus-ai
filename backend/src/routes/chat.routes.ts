@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { getEnv } from '../config/env.js';
 import type { Logger } from '../config/logger.js';
 import { AppError } from '../middleware/errors.js';
+import type { CacheService } from '../services/cache.service.js';
 
 const streamChatSchema = z.object({
   conversationId: z.string().uuid().optional(),
@@ -27,11 +28,23 @@ export function createChatRouter(
   authenticate: RequestHandler,
   requireOrganizationMembership: RequestHandler,
   requirePermission: (permission: string) => RequestHandler,
+  cache?: CacheService,
 ): Router {
   const router = Router();
   router.use(authenticate, requireOrganizationMembership);
 
   router.get('/providers', requirePermission('document:read'), async (_req, res) => {
+    const cacheKey = 'chat:providers';
+    if (cache) {
+      const hit = await cache.getJson<{ data: unknown[] }>(cacheKey);
+      if (hit.hit) {
+        res.setHeader('X-Cache', 'HIT');
+        res.setHeader('X-Cache-Store', hit.store);
+        res.json(hit.value);
+        return;
+      }
+    }
+
     const env = getEnv();
     try {
       const upstream = await fetch(`${env.AI_SERVICE_URL.replace(/\/$/, '')}/internal/v1/chat/providers`, {
@@ -45,7 +58,13 @@ export function createChatRouter(
         res.json({ data: [] });
         return;
       }
-      res.json(await upstream.json());
+      const payload = (await upstream.json()) as { data: unknown[] };
+      if (cache && Array.isArray(payload.data) && payload.data.length > 0) {
+        await cache.setJson(cacheKey, payload, 300);
+        res.setHeader('X-Cache', 'MISS');
+        res.setHeader('X-Cache-Store', cache.storeMode);
+      }
+      res.json(payload);
     } catch {
       res.json({ data: [] });
     }
@@ -290,6 +309,12 @@ export function createChatRouter(
             });
 
             persistedFinal = true;
+            if (cache) {
+              await Promise.all([
+                cache.bumpVersion(`convs:${orgId}:${userId}`),
+                cache.bumpVersion(`msgs:${conv.id}`),
+              ]);
+            }
             writeSse(res, eventName, { ...payload, citations: safeCitations });
             continue;
           }
