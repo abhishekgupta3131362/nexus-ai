@@ -39,7 +39,7 @@ def test_auto_chain_prefers_groq_before_openrouter(monkeypatch):
 
     chain = get_llm_providers_chain("auto")
     names = [p.provider_name for p in chain]
-    assert names == ["grok", "openrouter", "gemini"]
+    assert names == ["grok", "gemini", "openrouter"]
 
     get_settings.cache_clear()
     _PROVIDER_CACHE.clear()

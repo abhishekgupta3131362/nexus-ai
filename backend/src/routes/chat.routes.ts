@@ -5,6 +5,7 @@ import { getEnv } from '../config/env.js';
 import type { Logger } from '../config/logger.js';
 import { AppError } from '../middleware/errors.js';
 import type { CacheService } from '../services/cache.service.js';
+import { hasDirectLlmConfigured, streamDirectLlm } from '../services/directLlm.service.js';
 
 const streamChatSchema = z.object({
   conversationId: z.string().uuid().optional(),
@@ -183,30 +184,171 @@ export function createChatRouter(
       messageId: assistantMsg.id,
     });
 
+    // Check fast path: if org has ZERO indexed chunks AND backend has a direct LLM key,
+    // stream straight from Groq/Gemini/OpenRouter (~300–700ms TTFT, skips Python cold starts!).
+    let orgHasChunks = true;
+    const chunkCountKey = `org_chunk_count:${orgId}`;
     try {
-      const upstream = await fetch(`${env.AI_SERVICE_URL.replace(/\/$/, '')}/internal/v1/chat/stream`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Request-Id': String(req.id ?? ''),
-          ...(env.INTERNAL_SERVICE_SECRET ? { 'X-Internal-Secret': env.INTERNAL_SERVICE_SECRET } : {}),
-        },
-        body: JSON.stringify({
+      const cachedCount = cache ? await cache.getJson<number>(chunkCountKey) : { hit: false as const };
+      if (cachedCount.hit) {
+        orgHasChunks = cachedCount.value > 0;
+      } else {
+        const cnt = await prisma.documentChunk.count({
+          where: { organizationId: orgId, document: { deletedAt: null } },
+        });
+        orgHasChunks = cnt > 0;
+        if (cache) await cache.setJson(chunkCountKey, cnt, 120);
+      }
+    } catch {
+      orgHasChunks = true;
+    }
+
+    const useDirectFastPath = hasDirectLlmConfigured() && !orgHasChunks;
+
+    const persistCompletedMessage = async (
+      finalContent: string,
+      meta: {
+        rewrittenQuery?: string | null;
+        provider?: string | null;
+        model?: string | null;
+        inputTokens?: number;
+        outputTokens?: number;
+        totalTokens?: number;
+        latencyMs?: number | null;
+        firstTokenMs?: number | null;
+        evidenceStatus?: string | null;
+        updatedSummary?: string | null;
+        safeCitations?: Array<Record<string, unknown>>;
+      },
+    ) => {
+      const safeCitations = meta.safeCitations ?? [];
+      await prisma.$transaction(async (tx) => {
+        await tx.message.update({
+          where: { id: assistantMsg.id },
+          data: {
+            content: finalContent,
+            status: 'COMPLETED',
+            rewrittenQuery: meta.rewrittenQuery ?? null,
+            modelProvider: meta.provider ?? null,
+            modelName: meta.model ?? null,
+            inputTokens: meta.inputTokens ?? 0,
+            outputTokens: meta.outputTokens ?? 0,
+            totalTokens: meta.totalTokens ?? 0,
+            latencyMs: meta.latencyMs ?? null,
+            firstTokenMs: meta.firstTokenMs ?? null,
+            evidenceStatus: meta.evidenceStatus ?? null,
+          },
+        });
+        if (safeCitations.length > 0) {
+          await tx.messageCitation.createMany({
+            data: safeCitations.map((c) => ({
+              messageId: assistantMsg.id,
+              documentId: String(c.documentId),
+              chunkId: String(c.chunkId),
+              documentVersionId: c.documentVersionId ? String(c.documentVersionId) : null,
+              citationIndex: Number(c.citationIndex),
+              pageNumber: Number(c.pageNumber ?? 1),
+              sectionTitle: typeof c.sectionTitle === 'string' ? c.sectionTitle : null,
+              quotedText: String(c.quotedText ?? '').slice(0, 1000),
+              relevanceScore: Number(c.relevanceScore ?? 0),
+            })),
+            skipDuplicates: true,
+          });
+        }
+        await tx.conversation.update({
+          where: { id: conv.id },
+          data: {
+            lastMessageAt: new Date(),
+            ...(meta.updatedSummary?.trim() ? { summary: meta.updatedSummary.trim() } : {}),
+          },
+        });
+      });
+      persistedFinal = true;
+      if (cache) {
+        await Promise.all([
+          cache.bumpVersion(`convs:${orgId}:${userId}`),
+          cache.bumpVersion(`msgs:${conv.id}`),
+        ]);
+      }
+    };
+
+    try {
+      if (useDirectFastPath) {
+        const directRes = await streamDirectLlm({
+          history: priorMessages.map((m) => ({ role: m.role as 'USER' | 'ASSISTANT' | 'SYSTEM' | 'TOOL', content: m.content })),
+          query: parsed.data.content,
+          preferredProvider: parsed.data.provider,
+          signal: abortController.signal,
+          onDelta: (delta) => {
+            writeSse(res, 'token', { conversationId: conv.id, messageId: assistantMsg.id, delta });
+          },
+        });
+        await persistCompletedMessage(directRes.content, {
+          provider: directRes.provider,
+          model: directRes.model,
+          inputTokens: directRes.inputTokens,
+          outputTokens: directRes.outputTokens,
+          totalTokens: directRes.totalTokens,
+          latencyMs: directRes.latencyMs,
+          firstTokenMs: directRes.firstTokenMs,
+          evidenceStatus: 'general_fast_path',
+        });
+        writeSse(res, 'message_completed', {
           conversationId: conv.id,
           messageId: assistantMsg.id,
-          organizationId: orgId,
-          query: parsed.data.content,
-          history: priorMessages.map((m) => ({ role: m.role, content: m.content })),
-          summary: conv.summary ?? '',
-          mode: parsed.data.mode,
-          topK: parsed.data.topK,
-          allowGeneralKnowledge: parsed.data.allowGeneralKnowledge,
-          provider: parsed.data.provider,
-          model: parsed.data.model,
-          requestId: String(req.id ?? ''),
-        }),
-        signal: abortController.signal,
-      });
+          content: directRes.content,
+          citations: [],
+          evidenceStatus: 'general_fast_path',
+          provider: directRes.provider,
+          model: directRes.model,
+          usage: {
+            inputTokens: directRes.inputTokens,
+            outputTokens: directRes.outputTokens,
+            totalTokens: directRes.totalTokens,
+          },
+          latencyMs: directRes.latencyMs,
+          firstTokenMs: directRes.firstTokenMs,
+        });
+        return;
+      }
+
+      // Inform UI immediately if Python AI service takes >1.8s (e.g. Render free-tier cold start)
+      const wakeTimer = setTimeout(() => {
+        if (!res.writableEnded && !persistedFinal) {
+          writeSse(res, 'status', {
+            message: 'Waking up AI engine (Render free tier cold start can take ~25–50s on first message)…',
+          });
+        }
+      }, 1800);
+
+      let upstream: globalThis.Response;
+      try {
+        upstream = await fetch(`${env.AI_SERVICE_URL.replace(/\/$/, '')}/internal/v1/chat/stream`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Request-Id': String(req.id ?? ''),
+            ...(env.INTERNAL_SERVICE_SECRET ? { 'X-Internal-Secret': env.INTERNAL_SERVICE_SECRET } : {}),
+          },
+          body: JSON.stringify({
+            conversationId: conv.id,
+            messageId: assistantMsg.id,
+            organizationId: orgId,
+            query: parsed.data.content,
+            history: priorMessages.map((m) => ({ role: m.role, content: m.content })),
+            summary: conv.summary ?? '',
+            mode: parsed.data.mode,
+            topK: parsed.data.topK,
+            allowGeneralKnowledge: parsed.data.allowGeneralKnowledge,
+            provider: parsed.data.provider,
+            model: parsed.data.model,
+            requestId: String(req.id ?? ''),
+          }),
+          signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(65_000)]),
+        });
+      } finally {
+        clearTimeout(wakeTimer);
+      }
 
       if (!upstream.ok || !upstream.body) {
         throw new Error(`AI streaming service returned ${upstream.status}`);
@@ -262,59 +404,19 @@ export function createChatRouter(
             const allowedDocIds = new Set(validDocs.map((d) => d.id));
             const safeCitations = rawCitations.filter((c) => allowedDocIds.has(String(c.documentId)));
 
-            await prisma.$transaction(async (tx) => {
-              await tx.message.update({
-                where: { id: assistantMsg.id },
-                data: {
-                  content: finalContent,
-                  status: 'COMPLETED',
-                  rewrittenQuery: typeof payload.rewrittenQuery === 'string' ? payload.rewrittenQuery : null,
-                  modelProvider: typeof payload.provider === 'string' ? payload.provider : null,
-                  modelName: typeof payload.model === 'string' ? payload.model : null,
-                  inputTokens: usage.inputTokens ?? 0,
-                  outputTokens: usage.outputTokens ?? 0,
-                  totalTokens: usage.totalTokens ?? 0,
-                  latencyMs: typeof payload.latencyMs === 'number' ? payload.latencyMs : null,
-                  firstTokenMs: typeof payload.firstTokenMs === 'number' ? payload.firstTokenMs : null,
-                  evidenceStatus: typeof payload.evidenceStatus === 'string' ? payload.evidenceStatus : null,
-                },
-              });
-
-              if (safeCitations.length > 0) {
-                await tx.messageCitation.createMany({
-                  data: safeCitations.map((c) => ({
-                    messageId: assistantMsg.id,
-                    documentId: String(c.documentId),
-                    chunkId: String(c.chunkId),
-                    documentVersionId: c.documentVersionId ? String(c.documentVersionId) : null,
-                    citationIndex: Number(c.citationIndex),
-                    pageNumber: Number(c.pageNumber ?? 1),
-                    sectionTitle: typeof c.sectionTitle === 'string' ? c.sectionTitle : null,
-                    quotedText: String(c.quotedText ?? '').slice(0, 1000),
-                    relevanceScore: Number(c.relevanceScore ?? 0),
-                  })),
-                  skipDuplicates: true,
-                });
-              }
-
-              await tx.conversation.update({
-                where: { id: conv.id },
-                data: {
-                  lastMessageAt: new Date(),
-                  ...(typeof payload.updatedSummary === 'string' && payload.updatedSummary.trim()
-                    ? { summary: payload.updatedSummary.trim() }
-                    : {}),
-                },
-              });
+            await persistCompletedMessage(finalContent, {
+              rewrittenQuery: typeof payload.rewrittenQuery === 'string' ? payload.rewrittenQuery : null,
+              provider: typeof payload.provider === 'string' ? payload.provider : null,
+              model: typeof payload.model === 'string' ? payload.model : null,
+              inputTokens: usage.inputTokens ?? 0,
+              outputTokens: usage.outputTokens ?? 0,
+              totalTokens: usage.totalTokens ?? 0,
+              latencyMs: typeof payload.latencyMs === 'number' ? payload.latencyMs : null,
+              firstTokenMs: typeof payload.firstTokenMs === 'number' ? payload.firstTokenMs : null,
+              evidenceStatus: typeof payload.evidenceStatus === 'string' ? payload.evidenceStatus : null,
+              updatedSummary: typeof payload.updatedSummary === 'string' ? payload.updatedSummary : null,
+              safeCitations,
             });
-
-            persistedFinal = true;
-            if (cache) {
-              await Promise.all([
-                cache.bumpVersion(`convs:${orgId}:${userId}`),
-                cache.bumpVersion(`msgs:${conv.id}`),
-              ]);
-            }
             writeSse(res, eventName, { ...payload, citations: safeCitations });
             continue;
           }
@@ -334,8 +436,14 @@ export function createChatRouter(
       if (!persistedFinal) {
         await prisma.message.update({
           where: { id: assistantMsg.id },
-          data: { status: clientClosed ? 'CANCELLED' : 'FAILED', content: partialText },
+          data: { status: clientClosed ? 'CANCELLED' : 'FAILED', content: partialText || 'Stream ended before completion.' },
         });
+        if (!clientClosed) {
+          writeSse(res, 'error', {
+            code: 'STREAM_INCOMPLETE',
+            message: 'AI stream ended before completing. Please retry.',
+          });
+        }
       }
     } catch (err) {
       if (clientClosed) {
@@ -345,13 +453,63 @@ export function createChatRouter(
         });
       } else {
         logger.error({ err: err instanceof Error ? err.message : 'unknown', convId: conv.id }, 'SSE stream failed');
+        // Emergency failover: if Python AI service is down/timed out AND backend has LLM keys, stream directly!
+        if (!useDirectFastPath && !persistedFinal && hasDirectLlmConfigured()) {
+          try {
+            const directRes = await streamDirectLlm({
+              history: priorMessages.map((m) => ({
+                role: m.role as 'USER' | 'ASSISTANT' | 'SYSTEM' | 'TOOL',
+                content: m.content,
+              })),
+              query: parsed.data.content,
+              preferredProvider: parsed.data.provider,
+              signal: abortController.signal,
+              onDelta: (delta) => {
+                writeSse(res, 'token', { conversationId: conv.id, messageId: assistantMsg.id, delta });
+              },
+            });
+            await persistCompletedMessage(directRes.content, {
+              provider: directRes.provider,
+              model: directRes.model,
+              inputTokens: directRes.inputTokens,
+              outputTokens: directRes.outputTokens,
+              totalTokens: directRes.totalTokens,
+              latencyMs: directRes.latencyMs,
+              firstTokenMs: directRes.firstTokenMs,
+              evidenceStatus: 'direct_failover',
+            });
+            writeSse(res, 'message_completed', {
+              conversationId: conv.id,
+              messageId: assistantMsg.id,
+              content: directRes.content,
+              citations: [],
+              evidenceStatus: 'direct_failover',
+              provider: directRes.provider,
+              model: directRes.model,
+              usage: {
+                inputTokens: directRes.inputTokens,
+                outputTokens: directRes.outputTokens,
+                totalTokens: directRes.totalTokens,
+              },
+              latencyMs: directRes.latencyMs,
+              firstTokenMs: directRes.firstTokenMs,
+            });
+            return;
+          } catch (fallbackErr) {
+            logger.warn(
+              { err: fallbackErr instanceof Error ? fallbackErr.message : 'unknown' },
+              'Direct LLM failover also failed',
+            );
+          }
+        }
         await prisma.message.update({
           where: { id: assistantMsg.id },
           data: { status: 'FAILED', content: 'Streaming error occurred.' },
         });
         writeSse(res, 'error', {
           code: 'STREAM_FAILED',
-          message: 'Streaming connection to AI service failed.',
+          message:
+            'AI service is waking up or unreachable right now. Wait a few seconds and try again (or add GROQ_API_KEY on nexus-ai-backend for instant direct replies).',
         });
       }
     } finally {

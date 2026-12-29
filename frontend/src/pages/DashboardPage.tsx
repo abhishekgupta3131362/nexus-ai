@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Image as ImageIcon,
@@ -11,6 +11,7 @@ import {
   Search,
   Send,
   Sparkles,
+  Square,
   UserRound,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -27,6 +28,7 @@ import {
   type ImageProviderId,
 } from '@/services/imageService';
 import type { GeneratedImagePayload, MessageCitationItem } from '@/types/chat';
+import { envConfig } from '@/utils/env';
 
 interface HomeTurn {
   id: string;
@@ -58,6 +60,7 @@ export function DashboardPage() {
   const qc = useQueryClient();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const mediaRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const { setAgentActivity, setTopRagSource } = useUiStore();
 
   const [prompt, setPrompt] = useState('');
@@ -69,7 +72,26 @@ export function DashboardPage() {
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [turns, setTurns] = useState<HomeTurn[]>([]);
   const [streaming, setStreaming] = useState(false);
+  const [streamStatus, setStreamStatus] = useState('');
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [uploadNote, setUploadNote] = useState('');
+
+  // Silently wake up backend + AI service once on page load so Render free tier is warm before first message.
+  useEffect(() => {
+    void fetch(`${envConfig.apiBaseUrl}/health`).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!streaming) {
+      setElapsedSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSec(Number(((Date.now() - startedAt) / 1000).toFixed(1)));
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [streaming]);
 
   const docsQuery = useQuery({
     queryKey: ['documents-summary'],
@@ -150,6 +172,7 @@ export function DashboardPage() {
 
     setPrompt('');
     setStreaming(true);
+    setStreamStatus('Connecting…');
     setAgentActivity({ searching: 'active', retrieving: 'idle', generating: 'idle' });
 
     const userTurnId = `u-${Date.now()}`;
@@ -161,6 +184,7 @@ export function DashboardPage() {
     ]);
 
     const controller = new AbortController();
+    abortRef.current = controller;
     try {
       await streamChatMessage(
         {
@@ -176,6 +200,7 @@ export function DashboardPage() {
             if (!activeConvId) setActiveConvId(conversationId);
           },
           onStatus: (msg) => {
+            setStreamStatus(msg);
             if (msg.toLowerCase().includes('searching')) {
               setAgentActivity({ searching: 'done', retrieving: 'active', generating: 'idle' });
             } else {
@@ -183,6 +208,7 @@ export function DashboardPage() {
             }
           },
           onToken: (delta) => {
+            setStreamStatus('');
             setAgentActivity({ searching: 'done', retrieving: 'done', generating: 'active' });
             setTurns((prev) =>
               prev.map((t) => (t.id === assistantTurnId ? { ...t, content: t.content + delta } : t)),
@@ -196,6 +222,7 @@ export function DashboardPage() {
             );
           },
           onCompleted: (done) => {
+            setStreamStatus('');
             setTurns((prev) =>
               prev.map((t) =>
                 t.id === assistantTurnId
@@ -219,6 +246,7 @@ export function DashboardPage() {
             }
           },
           onError: (err) => {
+            setStreamStatus('');
             setTurns((prev) =>
               prev.map((t) => (t.id === assistantTurnId ? { ...t, content: `⚠️ ${err}` } : t)),
             );
@@ -226,7 +254,19 @@ export function DashboardPage() {
           },
         },
       );
+    } catch (err) {
+      const isAbort = (err as Error)?.name === 'AbortError';
+      setStreamStatus('');
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.id === assistantTurnId && !t.content
+            ? { ...t, content: isAbort ? '*(Stopped.)*' : '⚠️ Connection failed. Please try again.' }
+            : t,
+        ),
+      );
+      setAgentActivity({ searching: 'idle', retrieving: 'idle', generating: 'idle' });
     } finally {
+      abortRef.current = null;
       setStreaming(false);
     }
   }
@@ -316,8 +356,15 @@ export function DashboardPage() {
                   </div>
                   {turn.generatedImage ? (
                     <GeneratedImageCard image={turn.generatedImage} />
+                  ) : turn.content ? (
+                    <MarkdownRenderer content={turn.content} />
                   ) : (
-                    <MarkdownRenderer content={turn.content || 'Thinking…'} />
+                    <div className="flex items-center gap-2 text-xs text-zinc-500 py-1">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-600" />
+                      <span>
+                        {streamStatus || 'Generating…'} {elapsedSec > 0 ? `(${elapsedSec.toFixed(1)}s)` : ''}
+                      </span>
+                    </div>
                   )}
                   {turn.citations && turn.citations.length > 0 && (
                     <div className="flex flex-wrap gap-1.5 pt-3 border-t border-stone-100">
@@ -476,14 +523,25 @@ export function DashboardPage() {
                 </select>
               )}
 
-              <button
-                type="submit"
-                disabled={streaming || !prompt.trim()}
-                className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-40 transition"
-                title="Send"
-              >
-                {streaming ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-              </button>
+              {streaming ? (
+                <button
+                  type="button"
+                  onClick={() => abortRef.current?.abort()}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-rose-600 text-white hover:bg-rose-500 transition"
+                  title="Stop generating"
+                >
+                  <Square className="h-3 w-3 fill-current" />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!prompt.trim()}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-40 transition"
+                  title="Send"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           </div>
 

@@ -148,16 +148,16 @@ def get_llm_providers_chain(preferred: Optional[str] = None) -> List[LLMProvider
     choice = (preferred or settings.llm_provider or "auto").lower()
 
     if choice in ("grok", "groq", "xai"):
-        order = ["grok", "openrouter", "gemini", "openai"]
+        order = ["grok", "gemini", "openrouter", "openai"]
     elif choice == "openrouter":
         order = ["openrouter", "grok", "gemini", "openai"]
     elif choice == "gemini":
         order = ["gemini", "grok", "openrouter", "openai"]
     elif choice == "openai":
-        order = ["openai", "grok", "openrouter", "gemini"]
+        order = ["openai", "grok", "gemini", "openrouter"]
     else:
-        # Auto mode prefers Groq/Grok (fastest direct), then OpenRouter (unified/free), Gemini, OpenAI
-        order = ["grok", "openrouter", "gemini", "openai"]
+        # Auto mode prefers Groq/Grok (~300ms TTFT), then Gemini (~800ms), then OpenRouter, then OpenAI
+        order = ["grok", "gemini", "openrouter", "openai"]
 
     chain: List[LLMProvider] = []
     for pid in order:

@@ -234,7 +234,7 @@ async def _stream_conversational_rag(
             else route_model_for_task(candidate, "chat")
         )
         try:
-            async for chunk in candidate.stream(
+            stream_iter = candidate.stream(
                 messages=[
                     LLMMessage(role="system", content=system_prompt),
                     LLMMessage(role="user", content=user_prompt),
@@ -242,7 +242,25 @@ async def _stream_conversational_rag(
                 model=cand_model,
                 temperature=0.45 if candidate.provider_name == "gemini" else settings.llm_temperature,
                 max_tokens=settings.llm_max_tokens,
-            ):
+            ).__aiter__()
+            is_last_candidate = idx == len(provider_chain) - 1
+            first_token_budget = 30.0 if is_last_candidate else 10.0
+
+            while True:
+                try:
+                    if not streamed_any:
+                        chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=first_token_budget)
+                    else:
+                        chunk = await stream_iter.__anext__()
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError as exc:
+                    raise LLMProviderError(
+                        candidate.provider_name,
+                        f"Timed out waiting for first token after {int(first_token_budget)}s",
+                        retryable=True,
+                    ) from exc
+
                 if await request.is_disconnected():
                     logger.info("Client disconnected mid-stream msg=%s", payload.messageId)
                     return

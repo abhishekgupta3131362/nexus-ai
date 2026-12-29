@@ -19,7 +19,10 @@ async function bootstrap(): Promise<void> {
   });
 
   const server = http.createServer(app);
-  server.requestTimeout = env.REQUEST_TIMEOUT_MS;
+  // Keep requestTimeout generous (120s) so SSE streams and Render cold starts are never killed mid-flight.
+  server.requestTimeout = Math.max(env.REQUEST_TIMEOUT_MS, 120_000);
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
 
   server.listen(env.PORT, () => {
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'NEXUS AI Backend listening');

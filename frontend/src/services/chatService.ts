@@ -102,6 +102,8 @@ export async function streamChatMessage(
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let sawTerminal = false;
+  let sawAnyToken = false;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -131,22 +133,36 @@ export async function streamChatMessage(
           title: String(payload.title ?? 'Conversation'),
           messageId: String(payload.messageId),
         });
+      } else if (event === 'status' && typeof payload.message === 'string') {
+        handlers.onStatus?.(payload.message);
       } else if (event === 'retrieval_started') {
-        handlers.onStatus?.('Searching pgvector & FTS indexes…');
+        handlers.onStatus?.('Searching knowledge base…');
       } else if (event === 'retrieval_completed') {
         const count = Number(payload.retrievedCount ?? 0);
         handlers.onStatus?.(
-          count > 0 ? `Found ${count} source passage(s). Generating answer…` : 'Generating response…',
+          count > 0 ? `Found ${count} source passage(s). Generating…` : 'Generating response…',
         );
       } else if (event === 'token' && typeof payload.delta === 'string') {
+        sawAnyToken = true;
         handlers.onToken(payload.delta);
       } else if (event === 'citation' && payload.citation) {
         handlers.onCitation?.(payload.citation as MessageCitationItem);
       } else if (event === 'message_completed') {
+        sawTerminal = true;
         handlers.onCompleted(payload as unknown as Parameters<StreamHandlers['onCompleted']>[0]);
       } else if (event === 'error') {
+        sawTerminal = true;
         handlers.onError(String(payload.message ?? 'AI streaming error'));
       }
     }
+  }
+
+  // Never leave UI stuck on "Thinking..." if upstream closed silently without completion/error.
+  if (!sawTerminal && !signal.aborted) {
+    handlers.onError(
+      sawAnyToken
+        ? 'Response stopped unexpectedly before finishing. Please try again.'
+        : 'AI service did not respond in time (it may be waking up). Please try again in a few seconds.',
+    );
   }
 }

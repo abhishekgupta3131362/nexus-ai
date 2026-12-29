@@ -133,6 +133,15 @@ services:
         value: local
       - key: MAX_UPLOAD_SIZE_MB
         value: "25"
+      # Optional direct fast-path keys: skips Python container hop & cold starts (~300ms Groq replies!)
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
 
   # ---------------------------------------------------------------------------
   # 3. React + Vite Frontend (Static Site with SPA rewrites)
