@@ -7,6 +7,7 @@ import {
   ListTodo,
   Loader2,
   Mail,
+  Mic,
   Paperclip,
   RotateCcw,
   Search,
@@ -735,6 +736,14 @@ export function DashboardPage() {
                 }`}
               >
                 <ImageIcon className="h-3.5 w-3.5" /> {imageMode ? 'Image Mode On' : 'Generate Image'}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/voice')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#eceae6] bg-[#fafaf9] px-3 py-1.5 text-xs font-medium text-zinc-700 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 transition"
+                title="Open real-time Voice Assistant"
+              >
+                <Mic className="h-3.5 w-3.5 text-amber-600" /> Voice
               </button>
               <button
                 type="button"

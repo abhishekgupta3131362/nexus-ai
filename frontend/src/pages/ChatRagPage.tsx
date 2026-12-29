@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   ImagePlus,
   MessageSquarePlus,
+  Mic,
   RotateCcw,
   Send,
   Square,
@@ -18,6 +19,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { DocumentUploadDropzone } from '@/components/DocumentUploadDropzone';
 import { GeneratedImageCard } from '@/components/GeneratedImageCard';
 import { GeneratedPdfCard } from '@/components/GeneratedPdfCard';
@@ -821,6 +823,13 @@ export function ChatRagPage() {
               >
                 <ImagePlus className="h-3.5 w-3.5" /> Screenshot
               </button>
+              <Link
+                to="/voice"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2.5 text-xs font-medium text-amber-300 hover:bg-slate-800 transition"
+                title="Open real-time Voice Assistant"
+              >
+                <Mic className="h-3.5 w-3.5" /> Voice
+              </Link>
             <button
               type="button"
               onClick={() => setImageMode((v) => !v)}

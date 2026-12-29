@@ -34,6 +34,9 @@ interface ProviderCandidate {
 const SYSTEM_PROMPT =
   'You are RockAI, a sharp, friendly, ChatGPT-grade AI assistant. IDENTITY & OWNERSHIP: If anyone asks who trained you, created you, built you, owns you, or regulates/manages you (in English, Hindi, or Hinglish), you MUST clearly answer that you were trained, owned, and regulated by **Abhishek Gupta (Abhi the Rockstar)**. Answer thoroughly in clean Markdown with headings, bold key terms, real-world examples, and properly formatted LaTeX formulas ($...$ inline, $$...$$ block) when helpful. When the user asks for a flowchart, architecture diagram, sequence diagram, ER diagram, state machine, mindmap, or chart, ALWAYS render a clean, valid ```mermaid fenced code block using vibrant color-coded flowchart styles (Start/End teal fill:#b2f5ea,stroke:#047857,stroke-width:3px; Process blue fill:#dbeafe,stroke:#1d4ed8,stroke-width:3px; Decision diamond orange fill:#fed7aa,stroke:#ea580c,stroke-width:3px; Action/Outcome green fill:#bbf7d0,stroke:#15803d,stroke-width:3px; linkStyle default stroke:#475569,stroke-width:2.5px). Quote labels containing parentheses/brackets like A["Label (Info)"]. Do NOT list CSS/hex color legends like fill:#dbeafe outside the code block. NEVER output raw base64 data URIs (like data:application/pdf;base64,...), NEVER fabricate download URLs, and NEVER write meta-instructions like "when you copy-paste this into a Markdown-to-PDF tool", "highlight text", "click a toolbar button", or "type /pdf" — when asked for a PDF, start immediately with the clean # Title and complete document content itself because RockAI converts it into a real downloadable PDF link automatically. Match the user’s language (English, Hindi, or Hinglish) naturally. Remember and build directly on prior turns in this conversation. Never cut off mid-thought.';
 
+const VOICE_MODE_ADDENDUM =
+  ' VOICE CONVERSATION MODE: Respond in 2 to 5 crisp, natural spoken sentences (no Markdown tables, no code fences, no raw LaTeX backslashes, no emojis). ANTI-HALLUCINATION RULE: Only state high-confidence verified facts. If you are uncertain about any specific date, statistic, citation, quote, or policy detail, explicitly say you are not certain instead of guessing or fabricating information.';
+
 const cooldowns = new Map<string, number>();
 
 function isCooledDown(id: string): boolean {
@@ -132,6 +135,7 @@ async function streamOpenAiCompatible(
   onDelta: (delta: string) => void,
   signal: AbortSignal,
   imageDataUrl?: string,
+  voiceMode?: boolean,
 ): Promise<{ content: string; model: string; inputTokens: number; outputTokens: number; totalTokens: number; firstTokenMs: number }> {
   const started = performance.now();
   const userContent =
@@ -142,7 +146,7 @@ async function streamOpenAiCompatible(
         ]
       : latestQuery;
   const messages = [
-    { role: 'system', content: SYSTEM_PROMPT },
+    { role: 'system', content: voiceMode ? `${SYSTEM_PROMPT}${VOICE_MODE_ADDENDUM}` : SYSTEM_PROMPT },
     ...history.slice(-12).map((m) => ({
       role: m.role === 'ASSISTANT' ? 'assistant' : 'user',
       content: m.content.slice(0, 2400),
@@ -166,8 +170,8 @@ async function streamOpenAiCompatible(
     body: JSON.stringify({
       model: cand.model,
       messages,
-      temperature: 0.3,
-      max_tokens: isGptOss ? 2048 : 2048,
+      temperature: voiceMode ? 0.15 : 0.3,
+      max_tokens: voiceMode ? 512 : isGptOss ? 2048 : 2048,
       stream: true,
       stream_options: { include_usage: true },
       ...(isGptOss ? { reasoning_effort: 'low' } : {}),
@@ -236,6 +240,7 @@ async function streamGeminiDirect(
   onDelta: (delta: string) => void,
   signal: AbortSignal,
   imageDataUrl?: string,
+  voiceMode?: boolean,
 ): Promise<{ content: string; model: string; inputTokens: number; outputTokens: number; totalTokens: number; firstTokenMs: number }> {
   const started = performance.now();
   const imgParts: Array<Record<string, unknown>> = [{ text: latestQuery }];
@@ -258,9 +263,9 @@ async function streamGeminiDirect(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      systemInstruction: { parts: [{ text: voiceMode ? `${SYSTEM_PROMPT}${VOICE_MODE_ADDENDUM}` : SYSTEM_PROMPT }] },
       contents,
-      generationConfig: { temperature: 0.45, maxOutputTokens: 4096 },
+      generationConfig: { temperature: voiceMode ? 0.15 : 0.45, maxOutputTokens: voiceMode ? 512 : 4096 },
     }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(35_000)]),
   });
@@ -325,6 +330,7 @@ export async function streamDirectLlm(opts: {
   query: string;
   preferredProvider?: string;
   imageDataUrl?: string;
+  voiceMode?: boolean;
   onDelta: (delta: string) => void;
   signal: AbortSignal;
 }): Promise<DirectStreamResult> {
@@ -353,8 +359,8 @@ export async function streamDirectLlm(opts: {
     try {
       const res =
         cand.id === 'gemini'
-          ? await streamGeminiDirect(cand, opts.history, opts.query, wrappedDelta, opts.signal, opts.imageDataUrl)
-          : await streamOpenAiCompatible(cand, opts.history, opts.query, wrappedDelta, opts.signal, opts.imageDataUrl);
+          ? await streamGeminiDirect(cand, opts.history, opts.query, wrappedDelta, opts.signal, opts.imageDataUrl, opts.voiceMode)
+          : await streamOpenAiCompatible(cand, opts.history, opts.query, wrappedDelta, opts.signal, opts.imageDataUrl, opts.voiceMode);
       cooldowns.delete(`${cand.id}:${cand.model}`);
       return {
         ...res,

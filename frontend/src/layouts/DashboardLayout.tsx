@@ -17,6 +17,7 @@ import {
   LogOut,
   Mail,
   Menu,
+  Mic,
   Plus,
   Puzzle,
   RefreshCw,
@@ -39,6 +40,7 @@ const WORKSPACE_LINKS = [
   { to: '/gallery', label: 'Image Gallery', icon: Images },
   { to: '/diagrams', label: 'Diagram Studio', icon: GitBranch },
   { to: '/pdf', label: 'PDF Studio', icon: FileDown },
+  { to: '/voice', label: 'Voice Assistant', icon: Mic },
   { to: '/agents', label: 'AI Agents', icon: Bot },
   { to: '/plugins', label: 'Plugins', icon: Puzzle },
   { to: '/workflows', label: 'Workflows', icon: Wrench },
@@ -161,6 +163,14 @@ export function DashboardLayout() {
               title="PDF Studio (jsPDF / React-PDF / PDFKit)"
             >
               <FileDown className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/voice')}
+              className="p-2 rounded-lg hover:bg-stone-100 hover:text-zinc-900 transition"
+              title="Voice Assistant (Real-time Anti-Hallucination)"
+            >
+              <Mic className="h-4 w-4" />
             </button>
             <button
               type="button"

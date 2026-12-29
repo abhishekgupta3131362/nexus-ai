@@ -13,6 +13,7 @@ const streamChatSchema = z.object({
   mode: z.enum(['hybrid', 'semantic', 'keyword']).default('hybrid'),
   topK: z.coerce.number().int().min(1).max(12).default(6),
   allowGeneralKnowledge: z.boolean().optional(),
+  voiceMode: z.boolean().optional(),
   provider: z.enum(['auto', 'gemini', 'groq', 'grok', 'xai', 'openrouter', 'openai']).optional(),
   model: z.string().trim().max(120).optional(),
   imageDataUrl: z
@@ -212,6 +213,53 @@ export function createChatRouter(
     }
 
     const hasScreenshot = Boolean(parsed.data.imageDataUrl);
+    // Real Anti-Hallucination Guard: when Strict Docs Only (allowGeneralKnowledge=false)
+    // is active and the workspace has ZERO indexed document chunks, refuse honestly
+    // instead of answering from unverified general LLM memory.
+    if (parsed.data.allowGeneralKnowledge === false && !orgHasChunks && !hasScreenshot) {
+      const refusal =
+        'I could not find any verified documents in your workspace to answer that question. Upload documents to the Knowledge Base or switch off Strict Docs Only mode to continue.';
+      await prisma.$transaction(async (tx) => {
+        await tx.message.update({
+          where: { id: assistantMsg.id },
+          data: {
+            content: refusal,
+            status: 'COMPLETED',
+            modelProvider: 'rockai-guard',
+            modelName: 'strict-grounding',
+            evidenceStatus: 'no_evidence',
+            latencyMs: 1,
+            firstTokenMs: 1,
+          },
+        });
+        await tx.conversation.update({
+          where: { id: conv.id },
+          data: { lastMessageAt: new Date() },
+        });
+      });
+      persistedFinal = true;
+      if (cache) {
+        await Promise.all([
+          cache.bumpVersion(`convs:${orgId}:${userId}`),
+          cache.bumpVersion(`msgs:${conv.id}`),
+        ]);
+      }
+      writeSse(res, 'token', { conversationId: conv.id, messageId: assistantMsg.id, delta: refusal });
+      writeSse(res, 'message_completed', {
+        conversationId: conv.id,
+        messageId: assistantMsg.id,
+        content: refusal,
+        citations: [],
+        evidenceStatus: 'no_evidence',
+        provider: 'rockai-guard',
+        model: 'strict-grounding',
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        latencyMs: 1,
+        firstTokenMs: 1,
+      });
+      return;
+    }
+
     const useDirectFastPath = hasScreenshot
       ? hasDirectVisionConfigured()
       : hasDirectLlmConfigured() && !orgHasChunks;
@@ -295,6 +343,7 @@ export function createChatRouter(
             query: parsed.data.content,
             preferredProvider: parsed.data.provider,
             imageDataUrl: parsed.data.imageDataUrl,
+            voiceMode: parsed.data.voiceMode,
             signal: abortController.signal,
             onDelta: (delta) => {
               directEmitted = true;
@@ -488,7 +537,7 @@ export function createChatRouter(
       } else {
         logger.error({ err: err instanceof Error ? err.message : 'unknown', convId: conv.id }, 'SSE stream failed');
         // Emergency failover: if Python AI service is down/timed out AND backend has LLM keys, stream directly!
-        if (!useDirectFastPath && !hasScreenshot && !persistedFinal && hasDirectLlmConfigured()) {
+        if (!useDirectFastPath && !hasScreenshot && !persistedFinal && parsed.data.allowGeneralKnowledge !== false && hasDirectLlmConfigured()) {
           try {
             const directRes = await streamDirectLlm({
               history: priorMessages.map((m) => ({
@@ -497,6 +546,7 @@ export function createChatRouter(
               })),
               query: parsed.data.content,
               preferredProvider: parsed.data.provider,
+              voiceMode: parsed.data.voiceMode,
               signal: abortController.signal,
               onDelta: (delta) => {
                 writeSse(res, 'token', { conversationId: conv.id, messageId: assistantMsg.id, delta });

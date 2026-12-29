@@ -18,6 +18,7 @@ import { ResetPasswordPage } from '@/pages/ResetPasswordPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 import { UnauthorizedPage } from '@/pages/UnauthorizedPage';
 import { VerifyEmailPage } from '@/pages/VerifyEmailPage';
+import { VoiceAssistantPage } from '@/pages/VoiceAssistantPage';
 import { WorkflowsPage } from '@/pages/WorkflowsPage';
 import { refreshSession } from '@/services/authService';
 
@@ -52,6 +53,7 @@ export function App() {
             <Route path="/gallery" element={<GalleryPage />} />
             <Route path="/diagrams" element={<DiagramsPage />} />
             <Route path="/pdf" element={<PdfStudioPage />} />
+            <Route path="/voice" element={<VoiceAssistantPage />} />
             <Route element={<ProtectedRoute requiredPermission="agent:execute" />}>
               <Route path="/agents" element={<AgentsPage />} />
             </Route>
