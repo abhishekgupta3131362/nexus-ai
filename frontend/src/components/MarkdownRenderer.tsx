@@ -4,7 +4,27 @@ import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
+import { KrokiDiagram } from '@/components/KrokiDiagram';
 import { MermaidDiagram } from '@/components/MermaidDiagram';
+
+const KROKI_LANGS = new Set([
+  'd2',
+  'plantuml',
+  'graphviz',
+  'dot',
+  'c4plantuml',
+  'bpmn',
+  'blockdiag',
+  'seqdiag',
+  'actdiag',
+  'nwdiag',
+  'erd',
+  'nomnoml',
+  'svgbob',
+  'pikchr',
+  'wavedrom',
+  'dbml',
+]);
 
 interface MarkdownRendererProps {
   content: string;
@@ -64,6 +84,9 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
 
             if (lang === 'mermaid') {
               return <MermaidDiagram code={raw} compact />;
+            }
+            if (KROKI_LANGS.has(lang)) {
+              return <KrokiDiagram engine={lang} code={raw} compact />;
             }
             if (isBlock) {
               return <CodeBlock language={lang} value={raw} />;
