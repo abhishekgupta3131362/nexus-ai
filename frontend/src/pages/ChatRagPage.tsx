@@ -46,7 +46,7 @@ export function ChatRagPage() {
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [input, setInput] = useState('');
   const [mode, setMode] = useState<'hybrid' | 'semantic' | 'keyword'>('hybrid');
-  const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'openai'>('auto');
+  const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'openrouter' | 'openai'>('auto');
   const [imageMode, setImageMode] = useState(false);
   const [imageRatio, setImageRatio] = useState<ImageAspectRatio>('1:1');
   const [selectedImageProvider, setSelectedImageProvider] = useState<ImageProviderId>('auto');
@@ -569,7 +569,7 @@ export function ChatRagPage() {
               <select
                 value={selectedProvider}
                 onChange={(e) =>
-                  setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openai')
+                  setSelectedProvider(e.target.value as 'auto' | 'gemini' | 'groq' | 'grok' | 'openrouter' | 'openai')
                 }
                 aria-label="Select AI model provider"
                 className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2.5 text-xs font-medium text-white focus:border-brand-500 focus:outline-none"

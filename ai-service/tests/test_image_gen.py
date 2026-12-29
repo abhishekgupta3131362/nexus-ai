@@ -50,7 +50,7 @@ def test_list_image_providers_never_leaks_keys(monkeypatch):
     assert "secret-gemini-value" not in serialized
     assert "secret-hf-value" not in serialized
     ids = {p["id"] for p in providers}
-    assert {"cloudflare", "pollinations", "huggingface", "openai", "gemini"} == ids
+    assert {"cloudflare", "openrouter", "pollinations", "huggingface", "openai", "gemini"} == ids
     get_settings.cache_clear()
 
 
@@ -61,6 +61,7 @@ def test_provider_order_respects_configured_keys():
     s.cloudflare_api_token = ""
     s.cf_account_id = ""
     s.cf_api_token = ""
+    s.openrouter_api_key = ""
     s.hf_token = ""
     s.openai_api_key = "sk-test"
     s.gemini_api_key = "gm-test"
@@ -68,9 +69,11 @@ def test_provider_order_respects_configured_keys():
     assert _build_provider_order("gemini", s) == ["gemini"]
     s.hf_token = "hf-test"
     assert _build_provider_order("auto", s) == ["huggingface", "openai", "gemini", "pollinations"]
+    s.openrouter_api_key = "sk-or-test"
+    assert _build_provider_order("auto", s) == ["openrouter", "huggingface", "openai", "gemini", "pollinations"]
     s.cloudflare_account_id = "abcdef1234567890"
     s.cloudflare_api_token = "cf-secret"
-    assert _build_provider_order("auto", s) == ["cloudflare", "huggingface", "openai", "gemini", "pollinations"]
+    assert _build_provider_order("auto", s) == ["cloudflare", "openrouter", "huggingface", "openai", "gemini", "pollinations"]
 
 
 @pytest.mark.asyncio
@@ -82,6 +85,7 @@ async def test_generate_image_falls_back_to_pollinations_on_gemini_429():
     fake_settings.cloudflare_api_token = ""
     fake_settings.cf_account_id = ""
     fake_settings.cf_api_token = ""
+    fake_settings.openrouter_api_key = ""
     fake_settings.hf_token = ""
     fake_settings.openai_api_key = ""
     fake_settings.gemini_api_key = "gm-test"
@@ -131,6 +135,7 @@ async def test_generate_image_reports_per_provider_errors_when_all_fail():
     fake_settings.cloudflare_api_token = ""
     fake_settings.cf_account_id = ""
     fake_settings.cf_api_token = ""
+    fake_settings.openrouter_api_key = ""
     fake_settings.hf_token = ""
     fake_settings.openai_api_key = ""
     fake_settings.gemini_api_key = "gm-test"
@@ -165,6 +170,7 @@ async def test_pollinations_sanitizes_binary_error_and_skips_keyed_host_without_
     fake_settings.cloudflare_api_token = ""
     fake_settings.cf_account_id = ""
     fake_settings.cf_api_token = ""
+    fake_settings.openrouter_api_key = ""
     fake_settings.hf_token = ""
     fake_settings.openai_api_key = ""
     fake_settings.gemini_api_key = ""
@@ -204,6 +210,7 @@ async def test_cloudflare_generates_valid_base64_image():
     fake_settings.cloudflare_api_token = "cf-secret-token"
     fake_settings.cf_account_id = ""
     fake_settings.cf_api_token = ""
+    fake_settings.openrouter_api_key = ""
     fake_settings.hf_token = ""
     fake_settings.openai_api_key = ""
     fake_settings.gemini_api_key = ""
@@ -231,6 +238,44 @@ async def test_cloudflare_generates_valid_base64_image():
     assert img.image_data_url.startswith("data:image/jpeg;base64,")
 
 
+@pytest.mark.asyncio
+async def test_openrouter_image_generation_parses_b64():
+    fake_settings = MagicMock()
+    fake_settings.image_provider = "openrouter"
+    fake_settings.image_model = ""
+    fake_settings.openrouter_api_key = "sk-or-test"
+    fake_settings.openrouter_image_model = "black-forest-labs/flux.1-schnell"
+    fake_settings.openrouter_site_url = "https://nexus-ai-frontend-haen.onrender.com"
+    fake_settings.cloudflare_account_id = ""
+    fake_settings.cloudflare_api_token = ""
+    fake_settings.cf_account_id = ""
+    fake_settings.cf_api_token = ""
+    fake_settings.hf_token = ""
+    fake_settings.openai_api_key = ""
+    fake_settings.gemini_api_key = ""
+    fake_settings.pollinations_api_key = ""
+
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.json.return_value = {"data": [{"b64_json": base64.b64encode(FAKE_PNG).decode("ascii")}]}
+
+    mock_client = AsyncMock()
+    mock_client.post.return_value = fake_resp
+    mock_client.__aenter__.return_value = mock_client
+    mock_client.__aexit__.return_value = False
+
+    with (
+        patch("app.services.image_gen.get_settings", return_value=fake_settings),
+        patch("app.services.image_gen.httpx.AsyncClient", return_value=mock_client),
+    ):
+        img = await generate_image("glowing orange orb", aspect_ratio="1:1")
+
+    assert img.provider == "openrouter"
+    assert img.model == "black-forest-labs/flux.1-schnell"
+    assert img.mime_type == "image/png"
+    assert img.image_data_url.startswith("data:image/png;base64,")
+
+
 def test_images_api_requires_internal_secret_when_configured(monkeypatch):
     monkeypatch.setenv("INTERNAL_SERVICE_SECRET", "top-secret-internal-token")
     from app.config.settings import get_settings
@@ -247,7 +292,7 @@ def test_images_api_requires_internal_secret_when_configured(monkeypatch):
         headers={"X-Internal-Secret": "top-secret-internal-token"},
     )
     assert r2.status_code == 200
-    assert len(r2.json()["data"]) == 5
+    assert len(r2.json()["data"]) == 6
 
     r3 = client.post(
         "/internal/v1/images/generate",

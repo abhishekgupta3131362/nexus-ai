@@ -47,6 +47,12 @@ services:
         value: https://api.groq.com/openai/v1
       - key: GROK_MODEL
         value: openai/gpt-oss-120b
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: openrouter/free
+      - key: OPENROUTER_IMAGE_MODEL
+        value: black-forest-labs/flux.1-schnell
       - key: LLM_PROVIDER
         value: auto
       - key: LLM_MODEL

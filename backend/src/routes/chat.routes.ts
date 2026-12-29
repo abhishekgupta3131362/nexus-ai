@@ -12,7 +12,7 @@ const streamChatSchema = z.object({
   mode: z.enum(['hybrid', 'semantic', 'keyword']).default('hybrid'),
   topK: z.coerce.number().int().min(1).max(12).default(6),
   allowGeneralKnowledge: z.boolean().optional(),
-  provider: z.enum(['auto', 'gemini', 'groq', 'grok', 'xai', 'openai']).optional(),
+  provider: z.enum(['auto', 'gemini', 'groq', 'grok', 'xai', 'openrouter', 'openai']).optional(),
   model: z.string().trim().max(120).optional(),
 });
 

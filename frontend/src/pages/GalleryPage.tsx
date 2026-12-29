@@ -248,6 +248,7 @@ export function GalleryPage() {
         >
           <option value="">All Providers</option>
           <option value="cloudflare">Cloudflare</option>
+          <option value="openrouter">OpenRouter</option>
           <option value="pollinations">Pollinations</option>
           <option value="huggingface">Hugging Face</option>
           <option value="openai">OpenAI</option>

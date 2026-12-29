@@ -11,14 +11,14 @@ import type { CacheService } from '../services/cache.service.js';
 const generateImageSchema = z.object({
   prompt: z.string().trim().min(1, 'Prompt is required').max(1500, 'Prompt is too long'),
   aspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).default('1:1'),
-  provider: z.enum(['auto', 'cloudflare', 'openai', 'gemini', 'huggingface', 'pollinations']).default('auto'),
+  provider: z.enum(['auto', 'cloudflare', 'openrouter', 'openai', 'gemini', 'huggingface', 'pollinations']).default('auto'),
   model: z.string().trim().max(120).optional(),
 });
 
 const saveImageSchema = z.object({
   prompt: z.string().trim().min(1).max(1500),
   aspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).default('1:1'),
-  provider: z.enum(['cloudflare', 'openai', 'gemini', 'huggingface', 'pollinations']),
+  provider: z.enum(['cloudflare', 'openrouter', 'openai', 'gemini', 'huggingface', 'pollinations']),
   model: z.string().trim().min(1).max(120),
   mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
   width: z.coerce.number().int().min(64).max(4096),
@@ -38,7 +38,7 @@ const listGalleryQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(24).default(12),
   search: z.string().trim().max(200).optional(),
-  provider: z.enum(['cloudflare', 'openai', 'gemini', 'huggingface', 'pollinations']).optional(),
+  provider: z.enum(['cloudflare', 'openrouter', 'openai', 'gemini', 'huggingface', 'pollinations']).optional(),
   favoritesOnly: z
     .string()
     .optional()

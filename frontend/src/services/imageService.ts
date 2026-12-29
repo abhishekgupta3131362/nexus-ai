@@ -1,7 +1,7 @@
 import { apiClient } from '@/services/apiClient';
 import type { GeneratedImagePayload } from '@/types/chat';
 
-export type ImageProviderId = 'auto' | 'cloudflare' | 'openai' | 'gemini' | 'huggingface' | 'pollinations';
+export type ImageProviderId = 'auto' | 'cloudflare' | 'openrouter' | 'openai' | 'gemini' | 'huggingface' | 'pollinations';
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 
 const ASPECT_DIMS: Record<ImageAspectRatio, [number, number]> = {

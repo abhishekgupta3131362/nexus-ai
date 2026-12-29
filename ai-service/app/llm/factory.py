@@ -9,6 +9,7 @@ from app.llm.base import LLMProvider, LLMProviderError
 from app.llm.gemini_provider import DEFAULT_GEMINI_MODEL, GoogleGeminiProvider
 from app.llm.grok_provider import DEFAULT_GROK_MODEL, GrokProvider
 from app.llm.openai_provider import DEFAULT_OPENAI_MODEL, OpenAIProvider
+from app.llm.openrouter_provider import DEFAULT_OPENROUTER_MODEL, OpenRouterProvider
 
 TaskKind = Literal["chat", "rewrite", "summarize", "extract"]
 DEFAULT_XAI_MODEL = "grok-3-mini"
@@ -41,6 +42,10 @@ def _safe_model_for_provider(provider_name: str, candidate_model: str, settings:
         if cand.lower().startswith(("gpt-", "o1", "o3", "o4")):
             return cand
         return DEFAULT_OPENAI_MODEL
+    if provider_name == "openrouter":
+        if cand and ("/" in cand or cand.lower().startswith("openrouter/")):
+            return cand
+        return (settings.openrouter_model or DEFAULT_OPENROUTER_MODEL).strip()
     # grok / groq OpenAI-compatible endpoint
     base_url = _resolve_grok_base_url(settings)
     if _is_xai_endpoint(base_url):
@@ -85,6 +90,20 @@ def _build_provider(provider_id: str, settings: Settings) -> Optional[LLMProvide
             _PROVIDER_CACHE[cache_key] = OpenAIProvider(api_key=key, default_model=model)
         return _PROVIDER_CACHE[cache_key]
 
+    if pid == "openrouter":
+        key = (settings.openrouter_api_key or "").strip()
+        if not key:
+            return None
+        model = _safe_model_for_provider("openrouter", settings.llm_model, settings)
+        cache_key = f"openrouter:{model}:{key[-6:]}"
+        if cache_key not in _PROVIDER_CACHE:
+            _PROVIDER_CACHE[cache_key] = OpenRouterProvider(
+                api_key=key,
+                default_model=model,
+                site_url=settings.openrouter_site_url,
+            )
+        return _PROVIDER_CACHE[cache_key]
+
     return None
 
 
@@ -101,6 +120,12 @@ def list_available_providers() -> List[Dict[str, Any]]:
             "label": "xAI Grok" if is_xai else "Groq • GPT-OSS 120B",
             "model": _safe_model_for_provider("grok", settings.llm_model, settings),
             "available": bool(grok_key),
+        },
+        {
+            "id": "openrouter",
+            "label": "OpenRouter • Unified / Free",
+            "model": _safe_model_for_provider("openrouter", settings.llm_model, settings),
+            "available": bool((settings.openrouter_api_key or "").strip()),
         },
         {
             "id": "gemini",
@@ -123,14 +148,16 @@ def get_llm_providers_chain(preferred: Optional[str] = None) -> List[LLMProvider
     choice = (preferred or settings.llm_provider or "auto").lower()
 
     if choice in ("grok", "groq", "xai"):
-        order = ["grok", "gemini", "openai"]
+        order = ["grok", "openrouter", "gemini", "openai"]
+    elif choice == "openrouter":
+        order = ["openrouter", "grok", "gemini", "openai"]
     elif choice == "gemini":
-        order = ["gemini", "grok", "openai"]
+        order = ["gemini", "grok", "openrouter", "openai"]
     elif choice == "openai":
-        order = ["openai", "grok", "gemini"]
+        order = ["openai", "grok", "openrouter", "gemini"]
     else:
-        # Auto mode prefers Groq/Grok (super fast, fewer 503 spikes), then Gemini, then OpenAI
-        order = ["grok", "gemini", "openai"]
+        # Auto mode prefers Groq/Grok (fastest direct), then OpenRouter (unified/free), Gemini, OpenAI
+        order = ["grok", "openrouter", "gemini", "openai"]
 
     chain: List[LLMProvider] = []
     for pid in order:
@@ -141,7 +168,7 @@ def get_llm_providers_chain(preferred: Optional[str] = None) -> List[LLMProvider
     if not chain:
         raise LLMProviderError(
             "none",
-            "No LLM API key configured (set GEMINI_API_KEY, GROQ_API_KEY/XAI_API_KEY, or OPENAI_API_KEY).",
+            "No LLM API key configured (set GROQ_API_KEY/XAI_API_KEY, OPENROUTER_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY).",
             retryable=False,
         )
     return chain
@@ -154,6 +181,11 @@ def get_llm_provider(preferred: Optional[str] = None) -> LLMProvider:
         built = _build_provider("grok", settings)
         if built is None:
             raise LLMProviderError("grok", "GROQ_API_KEY / XAI_API_KEY is missing", retryable=False)
+        return built
+    if choice == "openrouter":
+        built = _build_provider("openrouter", settings)
+        if built is None:
+            raise LLMProviderError("openrouter", "OPENROUTER_API_KEY is missing", retryable=False)
         return built
     if choice == "gemini":
         built = _build_provider("gemini", settings)

@@ -23,10 +23,11 @@ from app.core.cooldown import (
 
 logger = logging.getLogger(__name__)
 
-ImageProviderId = Literal["auto", "cloudflare", "openai", "gemini", "huggingface", "pollinations"]
+ImageProviderId = Literal["auto", "cloudflare", "openrouter", "openai", "gemini", "huggingface", "pollinations"]
 AspectRatio = Literal["1:1", "16:9", "9:16", "4:3", "3:4"]
 
 DEFAULT_CF_IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell"
+DEFAULT_OPENROUTER_IMAGE_MODEL = "black-forest-labs/flux.1-schnell"
 DEFAULT_OPENAI_IMAGE_MODELS = ("gpt-image-1", "dall-e-3")
 DEFAULT_GEMINI_IMAGE_MODELS = ("gemini-2.5-flash-image", "gemini-3.1-flash-lite-image")
 DEFAULT_HF_IMAGE_MODEL = "black-forest-labs/FLUX.1-schnell"
@@ -116,6 +117,7 @@ def list_image_providers() -> List[Dict[str, Any]]:
     settings = get_settings()
     cf_acc, cf_tok = _resolve_cf_creds(settings)
     has_cf = bool(cf_acc and cf_tok)
+    has_or = bool((settings.openrouter_api_key or "").strip())
     has_openai = bool((settings.openai_api_key or "").strip())
     has_gemini = bool((settings.gemini_api_key or "").strip())
     has_hf = bool((settings.hf_token or "").strip())
@@ -128,6 +130,13 @@ def list_image_providers() -> List[Dict[str, Any]]:
             "model": DEFAULT_CF_IMAGE_MODEL,
             "available": has_cf,
             "note": "Ready (10,000 free neurons/day)" if has_cf else "Set CLOUDFLARE_ACCOUNT_ID & CLOUDFLARE_API_TOKEN (free, no card)",
+        },
+        {
+            "id": "openrouter",
+            "label": "OpenRouter • Unified Images",
+            "model": (settings.openrouter_image_model or DEFAULT_OPENROUTER_IMAGE_MODEL).strip(),
+            "available": has_or,
+            "note": "Ready (unified wallet)" if has_or else "Set OPENROUTER_API_KEY",
         },
         {
             "id": "pollinations",
@@ -162,15 +171,17 @@ def list_image_providers() -> List[Dict[str, Any]]:
 
 def _build_provider_order(preferred: Optional[str], settings: Settings) -> List[str]:
     choice = (preferred or settings.image_provider or "auto").lower().strip()
-    if choice in ("cloudflare", "openai", "gemini", "huggingface", "pollinations"):
+    if choice in ("cloudflare", "openrouter", "openai", "gemini", "huggingface", "pollinations"):
         return [choice]
 
     # Auto order: Cloudflare Workers AI (free daily 10k neurons, fast, immune to shared IP limits),
-    # then Hugging Face, OpenAI, Gemini, then zero-key free Pollinations fallback.
+    # then OpenRouter (unified wallet), Hugging Face, OpenAI, Gemini, then zero-key free Pollinations fallback.
     order: List[str] = []
     cf_acc, cf_tok = _resolve_cf_creds(settings)
     if cf_acc and cf_tok:
         order.append("cloudflare")
+    if (settings.openrouter_api_key or "").strip():
+        order.append("openrouter")
     if (settings.hf_token or "").strip():
         order.append("huggingface")
     if (settings.openai_api_key or "").strip():
@@ -242,6 +253,80 @@ async def _generate_cloudflare(
         image_data_url=_to_data_url(raw, mime),
         mime_type=mime,
         provider="cloudflare",
+        model=model_name,
+        prompt=prompt,
+        width=width,
+        height=height,
+        latency_ms=int((time.perf_counter() - started) * 1000),
+    )
+
+
+async def _generate_openrouter(
+    prompt: str,
+    aspect_ratio: str,
+    settings: Settings,
+    requested_model: Optional[str] = None,
+) -> GeneratedImage:
+    api_key = (settings.openrouter_api_key or "").strip()
+    if not api_key:
+        raise ImageGenerationError("openrouter", "OPENROUTER_API_KEY is not configured.", status_code=400)
+
+    width, height = _resolve_dimensions(aspect_ratio)
+    model_name = (
+        requested_model
+        if requested_model and "/" in requested_model
+        else (settings.openrouter_image_model or DEFAULT_OPENROUTER_IMAGE_MODEL).strip()
+    )
+    url = "https://openrouter.ai/api/v1/images/generations"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": settings.openrouter_site_url,
+        "X-Title": "RockAI",
+    }
+    started = time.perf_counter()
+
+    async with httpx.AsyncClient(timeout=28.0, follow_redirects=True) as client:
+        resp = await client.post(
+            url,
+            headers=headers,
+            json={
+                "model": model_name,
+                "prompt": prompt,
+                "size": f"{width}x{height}",
+                "n": 1,
+            },
+        )
+        if resp.status_code != 200:
+            raise ImageGenerationError(
+                "openrouter",
+                f"HTTP {resp.status_code}: {resp.text.replace(chr(10), ' ')[:160]}",
+                status_code=502,
+            )
+        body = resp.json()
+        item = (body.get("data") or [{}])[0] if isinstance(body, dict) else {}
+        b64_data = item.get("b64_json") if isinstance(item, dict) else None
+        img_url = item.get("url") if isinstance(item, dict) else None
+
+        if b64_data:
+            raw = base64.b64decode(b64_data)
+            mime = _detect_image_mime(raw, "image/png")
+        elif isinstance(img_url, str) and img_url.startswith("https://"):
+            dl = await client.get(img_url)
+            if dl.status_code != 200:
+                raise ImageGenerationError("openrouter", f"Failed to download generated image (HTTP {dl.status_code})")
+            raw = dl.content
+            mime = _detect_image_mime(raw, (dl.headers.get("content-type") or "").lower())
+        else:
+            raise ImageGenerationError("openrouter", "OpenRouter response contained no image data.")
+
+    if not mime:
+        raise ImageGenerationError("openrouter", "OpenRouter returned invalid image bytes.")
+
+    return GeneratedImage(
+        image_data_url=_to_data_url(raw, mime),
+        mime_type=mime,
+        provider="openrouter",
         model=model_name,
         prompt=prompt,
         width=width,
@@ -522,6 +607,8 @@ async def generate_image(
         try:
             if pid == "cloudflare":
                 img = await _generate_cloudflare(clean_prompt, safe_ratio, settings, requested_model)
+            elif pid == "openrouter":
+                img = await _generate_openrouter(clean_prompt, safe_ratio, settings, requested_model)
             elif pid == "openai":
                 img = await _generate_openai(clean_prompt, safe_ratio, settings, requested_model)
             elif pid == "gemini":
