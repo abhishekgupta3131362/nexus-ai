@@ -22,8 +22,24 @@ router = APIRouter(prefix="/internal/v1/images", tags=["Image Generation (Intern
 class ImageGenerateRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1500)
     aspectRatio: Literal["1:1", "16:9", "9:16", "4:3", "3:4"] = "1:1"
-    provider: Optional[Literal["auto", "cloudflare", "openrouter", "openai", "gemini", "huggingface", "pollinations"]] = "auto"
+    provider: Optional[
+        Literal[
+            "auto",
+            "nvidia_kontext",
+            "nvidia_sd35",
+            "zhipu",
+            "aihorde",
+            "replicate",
+            "cloudflare",
+            "openrouter",
+            "openai",
+            "gemini",
+            "huggingface",
+            "pollinations",
+        ]
+    ] = "auto"
     model: Optional[str] = Field(default=None, max_length=120)
+    imageDataUrl: Optional[str] = Field(default=None, max_length=12_000_000)
     organizationId: Optional[str] = None
     requestId: Optional[str] = None
 
@@ -54,6 +70,7 @@ async def generate_image_endpoint(
             aspect_ratio=payload.aspectRatio,
             preferred_provider=payload.provider,
             requested_model=payload.model,
+            image_data_url=payload.imageDataUrl,
         )
     except ImageGenerationError as exc:
         logger.warning(

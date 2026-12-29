@@ -1,7 +1,19 @@
 import { apiClient } from '@/services/apiClient';
 import type { GeneratedImagePayload } from '@/types/chat';
 
-export type ImageProviderId = 'auto' | 'cloudflare' | 'openrouter' | 'openai' | 'gemini' | 'huggingface' | 'pollinations';
+export type ImageProviderId =
+  | 'auto'
+  | 'nvidia_sd35'
+  | 'nvidia_kontext'
+  | 'replicate'
+  | 'zhipu'
+  | 'aihorde'
+  | 'cloudflare'
+  | 'openrouter'
+  | 'openai'
+  | 'gemini'
+  | 'huggingface'
+  | 'pollinations';
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 
 const ASPECT_DIMS: Record<ImageAspectRatio, [number, number]> = {
@@ -138,6 +150,7 @@ export async function generateImage(input: {
   aspectRatio?: ImageAspectRatio;
   provider?: ImageProviderId;
   model?: string;
+  imageDataUrl?: string;
 }): Promise<GeneratedImagePayload> {
   const aspectRatio = input.aspectRatio ?? '1:1';
   const provider = input.provider ?? 'auto';
@@ -149,8 +162,9 @@ export async function generateImage(input: {
         aspectRatio,
         provider,
         ...(input.model ? { model: input.model } : {}),
+        ...(input.imageDataUrl ? { imageDataUrl: input.imageDataUrl } : {}),
       },
-      { timeout: 68_000 },
+      { timeout: 95_000 },
     );
     return data;
   } catch (err) {

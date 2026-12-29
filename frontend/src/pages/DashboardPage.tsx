@@ -85,6 +85,8 @@ export function DashboardPage() {
   const [prompt, setPrompt] = useState('');
   const [useKnowledge, setUseKnowledge] = useState(true);
   const [imageMode, setImageMode] = useState(false);
+  const imageModeRef = useRef(imageMode);
+  imageModeRef.current = imageMode;
   const [imageRatio, setImageRatio] = useState<ImageAspectRatio>('1:1');
   const [selectedImageProvider, setSelectedImageProvider] = useState<ImageProviderId>('auto');
   const [selectedProvider, setSelectedProvider] = useState<'auto' | 'gemini' | 'groq' | 'grok' | 'nvidia' | 'kimi' | 'openrouter' | 'openai'>('auto');
@@ -106,8 +108,11 @@ export function DashboardPage() {
     try {
       const shot = await compressImageFile(file);
       setPastedShot(shot);
-      setImageMode(false);
-      setUploadNote(`Screenshot ready (${formatBytesCompact(shot.sizeBytes)}) — press Send to analyze!`);
+      setUploadNote(
+        imageModeRef.current
+          ? `Reference image ready (${formatBytesCompact(shot.sizeBytes)}) — press Send to edit with FLUX.1 Kontext!`
+          : `Screenshot ready (${formatBytesCompact(shot.sizeBytes)}) — press Send to analyze!`,
+      );
     } catch {
       setUploadNote('⚠️ Could not read pasted image. Try PNG, JPG, or WEBP.');
     }
@@ -165,8 +170,12 @@ export function DashboardPage() {
     setUploadNote('');
   }
 
-  async function runImageGen(displayText: string, imgPrompt: string) {
+  async function runImageGen(displayText: string, imgPrompt: string, refDataUrl?: string) {
     setPrompt('');
+    if (refDataUrl) {
+      setPastedShot(null);
+      setUploadNote('');
+    }
     setStreaming(true);
     setAgentActivity({ searching: 'done', retrieving: 'idle', generating: 'active' });
 
@@ -174,7 +183,7 @@ export function DashboardPage() {
     const assistantTurnId = `a-${Date.now()}`;
     setTurns((prev) => [
       ...prev,
-      { id: userTurnId, role: 'USER', content: displayText },
+      { id: userTurnId, role: 'USER', content: displayText, ...(refDataUrl ? { attachedImageUrl: refDataUrl } : {}) },
       { id: assistantTurnId, role: 'ASSISTANT', content: `Generating image for: "${imgPrompt}"…` },
     ]);
 
@@ -183,6 +192,7 @@ export function DashboardPage() {
         prompt: imgPrompt,
         aspectRatio: imageRatio,
         provider: selectedImageProvider,
+        ...(refDataUrl ? { imageDataUrl: refDataUrl } : {}),
       });
       setTurns((prev) =>
         prev.map((t) =>
@@ -359,9 +369,9 @@ export function DashboardPage() {
       return;
     }
 
-    const autoImagePrompt = !shot ? (imageMode ? q : detectImagePrompt(q)) : null;
+    const autoImagePrompt = imageMode ? q : !shot ? detectImagePrompt(q) : null;
     if (autoImagePrompt) {
-      await runImageGen(q, autoImagePrompt);
+      await runImageGen(q, autoImagePrompt, shot?.dataUrl);
       return;
     }
 

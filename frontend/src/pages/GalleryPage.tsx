@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
@@ -13,6 +13,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -25,7 +26,12 @@ import {
   type ImageProviderId,
 } from '@/services/imageService';
 import type { GeneratedImagePayload } from '@/types/chat';
-import { copyImageDataUrlToClipboard } from '@/utils/clipboardImage';
+import {
+  compressImageFile,
+  copyImageDataUrlToClipboard,
+  extractImageFilesFromDataTransfer,
+  type PastedScreenshot,
+} from '@/utils/clipboardImage';
 
 function downloadImage(image: GeneratedImagePayload) {
   const ext = image.mimeType.includes('png') ? 'png' : image.mimeType.includes('webp') ? 'webp' : 'jpg';
@@ -53,7 +59,9 @@ export function GalleryPage() {
   const [prompt, setPrompt] = useState('');
   const [aspectRatio, setAspectRatio] = useState<ImageAspectRatio>('1:1');
   const [selectedProvider, setSelectedProvider] = useState<ImageProviderId>('auto');
+  const [refImage, setRefImage] = useState<PastedScreenshot | null>(null);
   const [genError, setGenError] = useState('');
+  const refInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeImage, setActiveImage] = useState<GeneratedImagePayload | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -83,10 +91,12 @@ export function GalleryPage() {
         prompt: prompt.trim(),
         aspectRatio,
         provider: selectedProvider,
+        ...(refImage ? { imageDataUrl: refImage.dataUrl } : {}),
       }),
     onSuccess: (created) => {
       setGenError('');
       setPrompt('');
+      setRefImage(null);
       setShowGenerator(false);
       setPage(1);
       setActiveImage(created);
@@ -120,8 +130,23 @@ export function GalleryPage() {
   function handleGenerateSubmit(e: FormEvent) {
     e.preventDefault();
     if (!prompt.trim() || generateMutation.isPending) return;
+    if (selectedProvider === 'nvidia_kontext' && !refImage) {
+      setGenError('FLUX.1 Kontext Dev edits a reference image. Attach or paste a photo below first, or switch to NVIDIA Stable Diffusion 3.5 Large.');
+      return;
+    }
     setGenError('');
     generateMutation.mutate();
+  }
+
+  async function handleAttachRefFile(file: File | undefined) {
+    if (!file || !file.type.startsWith('image/')) return;
+    try {
+      const shot = await compressImageFile(file);
+      setRefImage(shot);
+      setGenError('');
+    } catch {
+      setGenError('Could not read reference image. Try PNG, JPG, or WEBP.');
+    }
   }
 
   function handleCopyPrompt(img: GeneratedImagePayload) {
@@ -171,15 +196,70 @@ export function GalleryPage() {
 
       {/* Inline Studio Generator */}
       {showGenerator && (
-        <form onSubmit={handleGenerateSubmit} className="omni-card rounded-2xl p-5 space-y-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900">
-            <Sparkles className="h-4 w-4 text-amber-600" /> RockAI Image Studio
+        <form
+          onSubmit={handleGenerateSubmit}
+          onPaste={(e) => {
+            const imgs = extractImageFilesFromDataTransfer(e.clipboardData.items);
+            if (imgs.length > 0) {
+              e.preventDefault();
+              void handleAttachRefFile(imgs[0]);
+            }
+          }}
+          className="omni-card rounded-2xl p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900">
+              <Sparkles className="h-4 w-4 text-amber-600" /> RockAI Image Studio
+            </div>
+            <button
+              type="button"
+              onClick={() => refInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#eceae6] bg-[#fafaf9] px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-stone-100"
+            >
+              <Upload className="h-3.5 w-3.5" /> {refImage ? 'Replace Ref Photo' : 'Attach Ref Photo'}
+            </button>
+            <input
+              ref={refInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                void handleAttachRefFile(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
           </div>
+          {refImage && (
+            <div className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-2">
+              <img src={refImage.dataUrl} alt="Reference" className="h-12 w-12 rounded-lg object-cover border border-amber-200" />
+              <div className="flex-1 min-w-0">
+                <p className="text-xs font-medium text-amber-900 truncate">Reference photo ready for FLUX.1 Kontext Dev editing</p>
+                <p className="text-[11px] text-amber-700">Describe what to edit or change in this photo.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRefImage(null)}
+                className="rounded-lg p-1 text-amber-700 hover:bg-amber-100"
+                aria-label="Remove reference image"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+          {selectedProvider === 'nvidia_kontext' && !refImage && (
+            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+              FLUX.1 Kontext Dev edits an existing photo — click <strong>Attach Ref Photo</strong> or press <strong>Ctrl+V</strong> to paste one.
+            </p>
+          )}
           <textarea
             rows={2}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="Describe what you want to create (e.g. minimalist warm orange glass desk at sunset, photorealistic)…"
+            placeholder={
+              selectedProvider === 'nvidia_kontext' || refImage
+                ? 'Describe how to edit the reference photo (e.g. change background to a luxury sunset rooftop)…'
+                : 'Describe what you want to create (e.g. minimalist warm orange glass desk at sunset, photorealistic)…'
+            }
             className="w-full rounded-xl border border-[#eceae6] bg-[#fafaf9] p-3 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-amber-400 focus:bg-white focus:outline-none"
           />
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -259,6 +339,11 @@ export function GalleryPage() {
           className="rounded-xl border border-[#eceae6] bg-white px-3 py-2 text-xs font-medium text-zinc-700"
         >
           <option value="">All Providers</option>
+          <option value="nvidia_sd35">NVIDIA SD 3.5 Large</option>
+          <option value="nvidia_kontext">NVIDIA FLUX Kontext</option>
+          <option value="replicate">Replicate FLUX.1 Pro</option>
+          <option value="zhipu">Zhipu CogView-3-Flash</option>
+          <option value="aihorde">AI Horde</option>
           <option value="cloudflare">Cloudflare</option>
           <option value="openrouter">OpenRouter</option>
           <option value="pollinations">Pollinations</option>

@@ -8,17 +8,39 @@ import { AppError } from '../middleware/errors.js';
 import type { AuditService } from '../services/audit.service.js';
 import type { CacheService } from '../services/cache.service.js';
 
+const IMAGE_PROVIDER_VALUES = [
+  'nvidia_kontext',
+  'nvidia_sd35',
+  'zhipu',
+  'aihorde',
+  'replicate',
+  'cloudflare',
+  'openrouter',
+  'openai',
+  'gemini',
+  'huggingface',
+  'pollinations',
+] as const;
+
 const generateImageSchema = z.object({
   prompt: z.string().trim().min(1, 'Prompt is required').max(1500, 'Prompt is too long'),
   aspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).default('1:1'),
-  provider: z.enum(['auto', 'cloudflare', 'openrouter', 'openai', 'gemini', 'huggingface', 'pollinations']).default('auto'),
+  provider: z.enum(['auto', ...IMAGE_PROVIDER_VALUES]).default('auto'),
   model: z.string().trim().max(120).optional(),
+  imageDataUrl: z
+    .string()
+    .max(12_000_000)
+    .refine(
+      (v) => /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(v),
+      'imageDataUrl must be a valid base64 PNG/JPEG/WEBP data URL',
+    )
+    .optional(),
 });
 
 const saveImageSchema = z.object({
   prompt: z.string().trim().min(1).max(1500),
   aspectRatio: z.enum(['1:1', '16:9', '9:16', '4:3', '3:4']).default('1:1'),
-  provider: z.enum(['cloudflare', 'openrouter', 'openai', 'gemini', 'huggingface', 'pollinations']),
+  provider: z.enum(IMAGE_PROVIDER_VALUES),
   model: z.string().trim().min(1).max(120),
   mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
   width: z.coerce.number().int().min(64).max(4096),
@@ -38,7 +60,7 @@ const listGalleryQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(24).default(12),
   search: z.string().trim().max(200).optional(),
-  provider: z.enum(['cloudflare', 'openrouter', 'openai', 'gemini', 'huggingface', 'pollinations']).optional(),
+  provider: z.enum(IMAGE_PROVIDER_VALUES).optional(),
   favoritesOnly: z
     .string()
     .optional()
@@ -201,10 +223,11 @@ export function createImagesRouter(
           aspectRatio: parsed.data.aspectRatio,
           provider: parsed.data.provider,
           model: parsed.data.model,
+          ...(parsed.data.imageDataUrl ? { imageDataUrl: parsed.data.imageDataUrl } : {}),
           organizationId: orgId,
           requestId: String(req.id ?? ''),
         }),
-        signal: AbortSignal.timeout(65000),
+        signal: AbortSignal.timeout(90000),
       });
 
       if (!upstream.ok) {

@@ -91,6 +91,8 @@ export function ChatRagPage() {
   const [councilMode, setCouncilMode] = useState(false);
   const [councilCount, setCouncilCount] = useState<2 | 3>(3);
   const [imageMode, setImageMode] = useState(false);
+  const imageModeRef = useRef(imageMode);
+  imageModeRef.current = imageMode;
   const [imageRatio, setImageRatio] = useState<ImageAspectRatio>('1:1');
   const [selectedImageProvider, setSelectedImageProvider] = useState<ImageProviderId>('auto');
   const [allowGeneral, setAllowGeneral] = useState(true);
@@ -136,10 +138,13 @@ export function ChatRagPage() {
     try {
       const shot = await compressImageFile(file);
       setPastedShot(shot);
-      setImageMode(false);
       setCouncilMode(false);
       setError('');
-      setStatusNote(`Screenshot attached (${formatBytesCompact(shot.sizeBytes)}) — press Send to analyze.`);
+      setStatusNote(
+        imageModeRef.current
+          ? `Reference image attached (${formatBytesCompact(shot.sizeBytes)}) — press Send to edit with FLUX.1 Kontext.`
+          : `Screenshot attached (${formatBytesCompact(shot.sizeBytes)}) — press Send to analyze.`,
+      );
     } catch {
       setError('Could not read pasted image. Try PNG, JPG, or WEBP.');
     }
@@ -316,9 +321,10 @@ export function ChatRagPage() {
     }
   }
 
-  async function sendImagePrompt(displayText: string, imgPrompt: string) {
+  async function sendImagePrompt(displayText: string, imgPrompt: string, refDataUrl?: string) {
     setError('');
     setInput('');
+    if (refDataUrl) setPastedShot(null);
     setStreaming(true);
     setStatusNote(`Generating image for "${imgPrompt}"…`);
 
@@ -326,7 +332,15 @@ export function ChatRagPage() {
     const tempAssistantId = `asst-${Date.now()}`;
     setMessages((prev) => [
       ...prev,
-      { id: tempUserId, conversationId: activeConvId ?? '', role: 'USER', content: displayText, status: 'COMPLETED', citations: [] },
+      {
+        id: tempUserId,
+        conversationId: activeConvId ?? '',
+        role: 'USER',
+        content: displayText,
+        status: 'COMPLETED',
+        citations: [],
+        ...(refDataUrl ? { attachedImageUrl: refDataUrl } : {}),
+      },
       { id: tempAssistantId, conversationId: activeConvId ?? '', role: 'ASSISTANT', content: '', status: 'STREAMING', citations: [] },
     ]);
 
@@ -335,6 +349,7 @@ export function ChatRagPage() {
         prompt: imgPrompt,
         aspectRatio: imageRatio,
         provider: selectedImageProvider,
+        ...(refDataUrl ? { imageDataUrl: refDataUrl } : {}),
       });
       setMessages((prev) =>
         prev.map((m) =>
@@ -520,9 +535,9 @@ export function ChatRagPage() {
       return;
     }
 
-    const imgPrompt = !shotDataUrl ? (imageMode ? trimmed : detectImagePrompt(trimmed)) : null;
+    const imgPrompt = imageMode ? trimmed : !shotDataUrl ? detectImagePrompt(trimmed) : null;
     if (imgPrompt) {
-      await sendImagePrompt(trimmed, imgPrompt);
+      await sendImagePrompt(trimmed, imgPrompt, shotDataUrl);
       return;
     }
 
